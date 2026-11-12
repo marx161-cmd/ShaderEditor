@@ -611,8 +611,16 @@ final class SimFeed {
 				f == ComputeImageSpec.Format.R32UI || f == ComputeImageSpec.Format.R32I;
 	}
 
+	/** v135 (2026-11-12): drain GL's sticky error flags so a later glGetError reports only our own call. */
+	private static void clearGlErrors(@NonNull String where) {
+		for (int k = 0, e; k < 16 && (e = GLES20.glGetError()) != GLES20.GL_NO_ERROR; ++k) {
+			Log.w(TAG, where + ": cleared a stale GL error 0x" + Integer.toHexString(e));
+		}
+	}
+
 	/** Save: every 2D 32-bit image's front copy, read back here (GL thread), written to state/out by STATE_IO. */
 	private void dumpImages(@NonNull ShaderRenderPipeline pipeline, @NonNull GlDevice device, int seq) {
+		clearGlErrors("state save " + seq);
 		File dir = new File(DIR, name + ".state/out");
 		List<Object[]> got = new ArrayList<>();
 		List<String> skipped = new ArrayList<>();
@@ -742,6 +750,7 @@ final class SimFeed {
 			Map<String, GlImageTexture> imgs = pipeline.getFrontImages();
 			GLES31.glMemoryBarrier(GLES31.GL_ALL_BARRIER_BITS);
 			GLES30.glBindBuffer(GLES30.GL_PIXEL_UNPACK_BUFFER, 0);
+			clearGlErrors("state load " + seq);   // v135: an earlier, unrelated error must not refuse an image
 			for (Iterator<String> it = im.keys(); it.hasNext(); ) {
 				String n = it.next();
 				JSONObject e = im.getJSONObject(n);
@@ -910,8 +919,14 @@ final class SimFeed {
 			device.bindFramebuffer(fbo);
 			GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
 					GLES20.GL_TEXTURE_2D, t.getId(), 0);
-			GLES30.glReadPixels(0, 0, t.getWidth(), t.getHeight(), GLES30.GL_RGBA_INTEGER,
-					GLES20.GL_UNSIGNED_INT, 0);
+			// v135 (2026-11-12): a FLOAT image (r32f / rgba32f) must be read as GL_RGBA / GL_FLOAT -- RGBA_INTEGER on a
+			// float attachment is GL_INVALID_OPERATION: nothing was read, and the stale error flag later surfaced in
+			// loadImages as "gpos (upload error 0x502)" (ringbox FEED_EXPORT_pk). The bits land in the same slot: the
+			// brain reinterprets a float image's u32 as float32.
+			ComputeImageSpec.Format ef = t.getFormat();
+			boolean eFloat = ef == ComputeImageSpec.Format.RGBA32F || ef == ComputeImageSpec.Format.R32F;
+			GLES30.glReadPixels(0, 0, t.getWidth(), t.getHeight(), eFloat ? GLES30.GL_RGBA : GLES30.GL_RGBA_INTEGER,
+					eFloat ? GLES20.GL_FLOAT : GLES20.GL_UNSIGNED_INT, 0);
 			pending[i] = true;
 			device.bindFramebuffer(null);
 		}
