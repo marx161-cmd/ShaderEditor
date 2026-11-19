@@ -276,6 +276,14 @@ final class BuiltinSongUniforms {
 					t, s.jumps()));
 		}
 		frameCached = f.cached;
+		lastSource = snap.source + " " + snap.route;
+	}
+
+	private String lastSource = "";
+
+	@NonNull
+	String clockSource() {
+		return lastSource;
 	}
 
 	private boolean frameCached;
@@ -284,6 +292,13 @@ final class BuiltinSongUniforms {
 	boolean cachedFor(@NonNull String pack) {
 		return frameCached && uploaded != null && session != null && session.frame.model == uploaded
 				&& pack.equals(uploaded.stem + ".npz");
+	}
+
+	/** The pack (stem) the last frame's values came from, null in live mode / while loading. */
+	@Nullable
+	String cachedPack() {
+		return frameCached && uploaded != null && session != null && session.frame.model == uploaded
+				? uploaded.stem : null;
 	}
 
 	float value(@NonNull String name) {

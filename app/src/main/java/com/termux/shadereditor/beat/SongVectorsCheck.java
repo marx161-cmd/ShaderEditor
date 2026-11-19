@@ -306,6 +306,26 @@ public final class SongVectorsCheck {
 		System.out.println(N.logLine());
 		long t0 = System.nanoTime();
 		Report r = run(N, new File(a[1]), new File(a[2]), null, System.out::println);
+		// the validator cases on THIS runtime's regex engine (Android's differs from the JVM's)
+		Map<String, Object> v = MiniJson.obj(MiniJson.parse(new String(Files.readAllBytes(new File(a[1]).toPath()),
+				StandardCharsets.UTF_8)));
+		SongInputSpec spec = new SongInputSpec(N);
+		int ok = 0, n = 0;
+		for (Object o : MiniJson.arr(v.get("validator"))) {
+			Map<String, Object> c = MiniJson.obj(o);
+			List<String> want = new ArrayList<>();
+			for (Object e : MiniJson.arr(c.get("errors"))) {
+				want.add((String) e);
+			}
+			List<String> got = spec.validate((String) c.get("source"));
+			n++;
+			if (want.equals(got)) {
+				ok++;
+			} else {
+				System.out.println("SongInput selfcheck FAIL validator case " + c.get("name") + ": want " + want + " got " + got);
+			}
+		}
+		System.out.println("SongInput selfcheck validator cases: " + ok + "/" + n + " pass");
 		System.out.println(r.line(String.format(Locale.US, "SongInput selfcheck CPU total (%.1f s)",
 				(System.nanoTime() - t0) / 1e9)));
 	}

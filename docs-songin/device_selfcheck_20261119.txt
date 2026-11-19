@@ -1,0 +1,186 @@
+# SongInput names v1 7704498f78d485fb | GL OpenGL ES 3.2 build 24.3@6660496 | PowerVR D-Series DXT-48-1536 | max texture 32768 | target R32F | self-check compile 204 ms
+P	point Muse - Hexagons #0 t=0.0	ok cached=1 jumps=1 time=0.0000	frames=68	474.0 ms
+P	point Muse - Hexagons #1 t=0.05	ok cached=1 jumps=1 time=0.0500	frames=1	10.2 ms
+P	point Muse - Hexagons #2 t=0.12	ok cached=1 jumps=1 time=0.1200	frames=1	5.4 ms
+P	point Muse - Hexagons #3 t=0.679	ok cached=1 jumps=2 time=0.6790	frames=1	32.6 ms
+P	point Muse - Hexagons #4 t=0.681	ok cached=1 jumps=2 time=0.6810	frames=1	22.6 ms
+P	point Muse - Hexagons #5 t=5.839	ok cached=1 jumps=3 time=5.8390	frames=1	2.8 ms
+P	point Muse - Hexagons #6 t=5.841	ok cached=1 jumps=3 time=5.8410	frames=1	2.8 ms
+P	point Muse - Hexagons #7 t=10.824722	ok cached=1 jumps=4 time=10.8247	frames=1	9.5 ms
+P	point Muse - Hexagons #8 t=12.175584	ok cached=1 jumps=5 time=12.1756	frames=1	25.8 ms
+P	point Muse - Hexagons #9 t=14.359	ok cached=1 jumps=6 time=14.3590	frames=1	26.3 ms
+P	point Muse - Hexagons #10 t=14.359	ok cached=1 jumps=6 time=14.3590	frames=1	10.5 ms
+P	point Muse - Hexagons #11 t=14.361	ok cached=1 jumps=6 time=14.3610	frames=1	16.3 ms
+P	point Muse - Hexagons #12 t=14.361	ok cached=1 jumps=6 time=14.3610	frames=1	13.8 ms
+P	point Muse - Hexagons #13 t=21.911054	ok cached=1 jumps=7 time=21.9111	frames=1	1.8 ms
+P	point Muse - Hexagons #14 t=29.827576	ok cached=1 jumps=8 time=29.8276	frames=1	3.6 ms
+P	point Muse - Hexagons #15 t=39.78364	ok cached=1 jumps=9 time=39.7836	frames=1	26.0 ms
+P	point Muse - Hexagons #16 t=46.248641	ok cached=1 jumps=10 time=46.2486	frames=1	3.9 ms
+P	point Muse - Hexagons #17 t=46.959	ok cached=1 jumps=11 time=46.9590	frames=1	24.3 ms
+P	point Muse - Hexagons #18 t=46.961	ok cached=1 jumps=11 time=46.9610	frames=1	2.3 ms
+P	point Muse - Hexagons #19 t=48.6585	ok cached=1 jumps=12 time=48.6585	frames=1	3.3 ms
+P	point Muse - Hexagons #20 t=48.6605	ok cached=1 jumps=12 time=48.6605	frames=1	2.9 ms
+P	point Muse - Hexagons #21 t=50.578502	ok cached=1 jumps=13 time=50.5785	frames=1	11.4 ms
+P	point Muse - Hexagons #22 t=50.580502	ok cached=1 jumps=13 time=50.5805	frames=1	20.4 ms
+P	point Muse - Hexagons #23 t=52.121	ok cached=1 jumps=14 time=52.1210	frames=1	23.9 ms
+P	point Muse - Hexagons #24 t=53.821	ok cached=1 jumps=15 time=53.8210	frames=1	1.6 ms
+P	point Muse - Hexagons #25 t=60.679	ok cached=1 jumps=16 time=60.6790	frames=1	1.2 ms
+P	point Muse - Hexagons #26 t=60.681	ok cached=1 jumps=16 time=60.6810	frames=1	1.0 ms
+P	point Muse - Hexagons #27 t=63.891302	ok cached=1 jumps=17 time=63.8913	frames=1	1.9 ms
+P	point Muse - Hexagons #28 t=77.879	ok cached=1 jumps=18 time=77.8790	frames=1	1.1 ms
+P	point Muse - Hexagons #29 t=77.881	ok cached=1 jumps=18 time=77.8810	frames=1	1.8 ms
+P	point Muse - Hexagons #30 t=78.37528	ok cached=1 jumps=19 time=78.3753	frames=1	4.9 ms
+P	point Muse - Hexagons #31 t=78.573858	ok cached=1 jumps=19 time=78.5739	frames=1	14.5 ms
+P	point Muse - Hexagons #32 t=81.219	ok cached=1 jumps=20 time=81.2190	frames=1	14.2 ms
+P	point Muse - Hexagons #33 t=81.221	ok cached=1 jumps=20 time=81.2210	frames=1	32.1 ms
+P	point Muse - Hexagons #34 t=94.950855	ok cached=1 jumps=21 time=94.9509	frames=1	25.6 ms
+P	point Muse - Hexagons #35 t=98.988156	ok cached=1 jumps=22 time=98.9882	frames=1	2.6 ms
+P	point Muse - Hexagons #36 t=100.704493	ok cached=1 jumps=23 time=100.7045	frames=1	2.3 ms
+P	point Muse - Hexagons #37 t=101.839	ok cached=1 jumps=24 time=101.8390	frames=1	6.9 ms
+P	point Muse - Hexagons #38 t=101.841	ok cached=1 jumps=24 time=101.8410	frames=1	25.5 ms
+P	point Muse - Hexagons #39 t=103.288505	ok cached=1 jumps=25 time=103.2885	frames=1	10.2 ms
+P	point Muse - Hexagons #40 t=103.290505	ok cached=1 jumps=25 time=103.2905	frames=1	32.2 ms
+P	point Muse - Hexagons #41 t=117.908967	ok cached=1 jumps=26 time=117.9090	frames=1	7.4 ms
+P	point Muse - Hexagons #42 t=123.029822	ok cached=1 jumps=27 time=123.0298	frames=1	8.5 ms
+P	point Muse - Hexagons #43 t=148.7507	ok cached=1 jumps=28 time=148.7507	frames=1	15.9 ms
+P	point Muse - Hexagons #44 t=163.306508	ok cached=1 jumps=29 time=163.3065	frames=1	23.5 ms
+P	point Muse - Hexagons #45 t=166.810186	ok cached=1 jumps=30 time=166.8102	frames=1	3.1 ms
+P	point Muse - Hexagons #46 t=168.679	ok cached=1 jumps=31 time=168.6790	frames=1	3.8 ms
+P	point Muse - Hexagons #47 t=168.681	ok cached=1 jumps=31 time=168.6810	frames=1	36.7 ms
+P	point Muse - Hexagons #48 t=173.377724	ok cached=1 jumps=32 time=173.3777	frames=1	23.6 ms
+P	point Muse - Hexagons #49 t=173.819	ok cached=1 jumps=33 time=173.8190	frames=1	5.0 ms
+P	point Muse - Hexagons #50 t=173.821	ok cached=1 jumps=33 time=173.8210	frames=1	6.5 ms
+P	point Muse - Hexagons #51 t=184.099	ok cached=1 jumps=34 time=184.0990	frames=1	24.6 ms
+P	point Muse - Hexagons #52 t=184.101	ok cached=1 jumps=34 time=184.1010	frames=1	5.1 ms
+P	point Muse - Hexagons #53 t=186.286386	ok cached=1 jumps=35 time=186.2864	frames=1	19.4 ms
+P	point Muse - Hexagons #54 t=189.228492	ok cached=1 jumps=36 time=189.2285	frames=1	14.1 ms
+P	point Muse - Hexagons #55 t=189.230492	ok cached=1 jumps=36 time=189.2305	frames=1	25.0 ms
+P	point Muse - Hexagons #56 t=222.014481	ok cached=1 jumps=37 time=222.0145	frames=1	3.7 ms
+P	point Muse - Hexagons #57 t=222.679	ok cached=1 jumps=38 time=222.6790	frames=1	6.4 ms
+P	point Muse - Hexagons #58 t=222.681	ok cached=1 jumps=38 time=222.6810	frames=1	23.4 ms
+P	point Muse - Hexagons #59 t=223.328668	ok cached=1 jumps=39 time=223.3287	frames=1	10.5 ms
+P	point Muse - Hexagons #60 t=223.93821	ok cached=1 jumps=40 time=223.9382	frames=1	24.8 ms
+P	point Muse - Hexagons #61 t=233.78849	ok cached=1 jumps=41 time=233.7885	frames=1	33.0 ms
+P	point Muse - Hexagons #62 t=233.79049	ok cached=1 jumps=41 time=233.7905	frames=1	6.4 ms
+P	point Muse - Hexagons #63 t=234.47932	ok cached=1 jumps=42 time=234.4793	frames=1	30.1 ms
+P	point Muse - Hexagons #64 t=235.401065	ok cached=1 jumps=43 time=235.4011	frames=1	30.3 ms
+P	point Muse - Hexagons #65 t=262.066969	ok cached=1 jumps=44 time=262.0670	frames=1	4.3 ms
+P	point Muse - Hexagons #66 t=277.592895	ok cached=1 jumps=45 time=277.5929	frames=1	37.3 ms
+P	point Muse - Hexagons #67 t=305.090156	ok cached=1 jumps=46 time=305.0901	frames=1	21.4 ms
+P	point Muse - Hexagons #68 t=315.699	ok cached=1 jumps=47 time=315.6990	frames=1	7.9 ms
+P	point Muse - Hexagons #69 t=315.701	ok cached=1 jumps=47 time=315.7010	frames=1	6.3 ms
+P	point Muse - Hexagons #70 t=321.163855	ok cached=1 jumps=48 time=321.1638	frames=1	37.0 ms
+P	point Muse - Hexagons #71 t=323.183643	ok cached=1 jumps=49 time=323.1837	frames=1	9.9 ms
+P	point Muse - Hexagons #72 t=323.947066	ok cached=1 jumps=50 time=323.9471	frames=1	18.1 ms
+P	point Muse - Hexagons #73 t=324.018501	ok cached=1 jumps=50 time=324.0185	frames=1	20.0 ms
+P	point Muse - Hexagons #74 t=324.020501	ok cached=1 jumps=50 time=324.0205	frames=1	10.2 ms
+P	point Muse - Hexagons #75 t=325.42	ok cached=1 jumps=51 time=325.4200	frames=1	34.9 ms
+P	point Muse - Hexagons #76 t=326.113016	ok cached=1 jumps=52 time=326.1130	frames=1	22.1 ms
+P	point Muse - Hexagons #77 t=326.609016	ok cached=1 jumps=53 time=326.6090	frames=1	5.0 ms
+P	point Muse - Hexagons #78 t=327.113016	ok cached=1 jumps=54 time=327.1130	frames=1	41.1 ms
+P	point Muse - Hexagons #79 t=356.613016	ok cached=1 jumps=55 time=356.6130	frames=1	44.9 ms
+P	point tricot - 18, 19 #0 t=-0.001	ok cached=1 jumps=56 time=-0.0010	frames=48	375.5 ms
+P	point tricot - 18, 19 #1 t=0.0	ok cached=1 jumps=56 time=0.0000	frames=1	2.8 ms
+P	point tricot - 18, 19 #2 t=0.001	ok cached=1 jumps=56 time=0.0010	frames=1	3.8 ms
+P	point tricot - 18, 19 #3 t=0.05	ok cached=1 jumps=56 time=0.0500	frames=1	31.8 ms
+P	point tricot - 18, 19 #4 t=1.148501	ok cached=1 jumps=57 time=1.1485	frames=1	9.6 ms
+P	point tricot - 18, 19 #5 t=1.150501	ok cached=1 jumps=57 time=1.1505	frames=1	49.9 ms
+P	point tricot - 18, 19 #6 t=1.179	ok cached=1 jumps=57 time=1.1790	frames=1	10.0 ms
+P	point tricot - 18, 19 #7 t=1.181	ok cached=1 jumps=57 time=1.1810	frames=1	29.7 ms
+P	point tricot - 18, 19 #8 t=1.579	ok cached=1 jumps=58 time=1.5790	frames=1	40.9 ms
+P	point tricot - 18, 19 #9 t=1.581	ok cached=1 jumps=58 time=1.5810	frames=1	26.5 ms
+P	point tricot - 18, 19 #10 t=2.038501	ok cached=1 jumps=59 time=2.0385	frames=1	31.1 ms
+P	point tricot - 18, 19 #11 t=2.040501	ok cached=1 jumps=59 time=2.0405	frames=1	69.2 ms
+P	point tricot - 18, 19 #12 t=3.599	ok cached=1 jumps=60 time=3.5990	frames=1	37.4 ms
+P	point tricot - 18, 19 #13 t=3.599	ok cached=1 jumps=60 time=3.5990	frames=1	30.1 ms
+P	point tricot - 18, 19 #14 t=3.601	ok cached=1 jumps=60 time=3.6010	frames=1	42.3 ms
+P	point tricot - 18, 19 #15 t=3.601	ok cached=1 jumps=60 time=3.6010	frames=1	29.3 ms
+P	point tricot - 18, 19 #16 t=5.428501	ok cached=1 jumps=61 time=5.4285	frames=1	22.7 ms
+P	point tricot - 18, 19 #17 t=5.430501	ok cached=1 jumps=61 time=5.4305	frames=1	37.7 ms
+P	point tricot - 18, 19 #18 t=8.010936	ok cached=1 jumps=62 time=8.0109	frames=1	29.2 ms
+P	point tricot - 18, 19 #19 t=8.799	ok cached=1 jumps=63 time=8.7990	frames=1	27.6 ms
+P	point tricot - 18, 19 #20 t=8.801	ok cached=1 jumps=63 time=8.8010	frames=1	44.9 ms
+P	point tricot - 18, 19 #21 t=10.719	ok cached=1 jumps=64 time=10.7190	frames=1	21.5 ms
+P	point tricot - 18, 19 #22 t=10.721	ok cached=1 jumps=64 time=10.7210	frames=1	3.9 ms
+P	point tricot - 18, 19 #23 t=16.215481	ok cached=1 jumps=65 time=16.2155	frames=1	34.1 ms
+P	point tricot - 18, 19 #24 t=16.579	ok cached=1 jumps=66 time=16.5790	frames=1	11.6 ms
+P	point tricot - 18, 19 #25 t=16.581	ok cached=1 jumps=66 time=16.5810	frames=1	13.9 ms
+P	point tricot - 18, 19 #26 t=22.074177	ok cached=1 jumps=67 time=22.0742	frames=1	12.6 ms
+P	point tricot - 18, 19 #27 t=22.161	ok cached=1 jumps=67 time=22.1610	frames=1	43.4 ms
+P	point tricot - 18, 19 #28 t=23.761	ok cached=1 jumps=68 time=23.7610	frames=1	7.0 ms
+P	point tricot - 18, 19 #29 t=29.442255	ok cached=1 jumps=69 time=29.4423	frames=1	35.8 ms
+P	point tricot - 18, 19 #30 t=30.339	ok cached=1 jumps=70 time=30.3390	frames=1	19.6 ms
+P	point tricot - 18, 19 #31 t=30.341	ok cached=1 jumps=70 time=30.3410	frames=1	21.0 ms
+P	point tricot - 18, 19 #32 t=34.226739	ok cached=1 jumps=71 time=34.2267	frames=1	4.2 ms
+P	point tricot - 18, 19 #33 t=47.283356	ok cached=1 jumps=72 time=47.2834	frames=1	23.9 ms
+P	point tricot - 18, 19 #34 t=58.002358	ok cached=1 jumps=73 time=58.0024	frames=1	3.2 ms
+P	point tricot - 18, 19 #35 t=58.149318	ok cached=1 jumps=73 time=58.1493	frames=1	4.5 ms
+P	point tricot - 18, 19 #36 t=70.269268	ok cached=1 jumps=74 time=70.2693	frames=1	27.7 ms
+P	point tricot - 18, 19 #37 t=73.25711	ok cached=1 jumps=75 time=73.2571	frames=1	3.0 ms
+P	point tricot - 18, 19 #38 t=74.527302	ok cached=1 jumps=76 time=74.5273	frames=1	3.6 ms
+P	point tricot - 18, 19 #39 t=86.238502	ok cached=1 jumps=77 time=86.2385	frames=1	4.7 ms
+P	point tricot - 18, 19 #40 t=86.240502	ok cached=1 jumps=77 time=86.2405	frames=1	33.0 ms
+P	point tricot - 18, 19 #41 t=87.259634	ok cached=1 jumps=78 time=87.2596	frames=1	26.2 ms
+P	point tricot - 18, 19 #42 t=90.419	ok cached=1 jumps=79 time=90.4190	frames=1	30.1 ms
+P	point tricot - 18, 19 #43 t=90.421	ok cached=1 jumps=79 time=90.4210	frames=1	32.3 ms
+P	point tricot - 18, 19 #44 t=91.04937	ok cached=1 jumps=80 time=91.0494	frames=1	26.5 ms
+P	point tricot - 18, 19 #45 t=92.268501	ok cached=1 jumps=81 time=92.2685	frames=1	3.7 ms
+P	point tricot - 18, 19 #46 t=92.270501	ok cached=1 jumps=81 time=92.2705	frames=1	3.4 ms
+P	point tricot - 18, 19 #47 t=94.299	ok cached=1 jumps=82 time=94.2990	frames=1	38.9 ms
+P	point tricot - 18, 19 #48 t=94.301	ok cached=1 jumps=82 time=94.3010	frames=1	25.0 ms
+P	point tricot - 18, 19 #49 t=100.5007	ok cached=1 jumps=83 time=100.5007	frames=1	46.7 ms
+P	point tricot - 18, 19 #50 t=115.63324	ok cached=1 jumps=84 time=115.6332	frames=1	23.3 ms
+P	point tricot - 18, 19 #51 t=116.581093	ok cached=1 jumps=85 time=116.5811	frames=1	4.5 ms
+P	point tricot - 18, 19 #52 t=116.639	ok cached=1 jumps=85 time=116.6390	frames=1	5.7 ms
+P	point tricot - 18, 19 #53 t=116.641	ok cached=1 jumps=85 time=116.6410	frames=1	36.5 ms
+P	point tricot - 18, 19 #54 t=120.856508	ok cached=1 jumps=86 time=120.8565	frames=1	28.6 ms
+P	point tricot - 18, 19 #55 t=123.449438	ok cached=1 jumps=87 time=123.4494	frames=1	22.5 ms
+P	point tricot - 18, 19 #56 t=128.309805	ok cached=1 jumps=88 time=128.3098	frames=1	30.2 ms
+P	point tricot - 18, 19 #57 t=137.862981	ok cached=1 jumps=89 time=137.8630	frames=1	6.9 ms
+P	point tricot - 18, 19 #58 t=165.276469	ok cached=1 jumps=90 time=165.2765	frames=1	35.0 ms
+P	point tricot - 18, 19 #59 t=165.459	ok cached=1 jumps=90 time=165.4590	frames=1	39.4 ms
+P	point tricot - 18, 19 #60 t=165.461	ok cached=1 jumps=90 time=165.4610	frames=1	25.8 ms
+P	point tricot - 18, 19 #61 t=173.528613	ok cached=1 jumps=91 time=173.5286	frames=1	8.6 ms
+P	point tricot - 18, 19 #62 t=174.210759	ok cached=1 jumps=92 time=174.2108	frames=1	34.5 ms
+P	point tricot - 18, 19 #63 t=193.945111	ok cached=1 jumps=93 time=193.9451	frames=1	26.4 ms
+P	point tricot - 18, 19 #64 t=205.435217	ok cached=1 jumps=94 time=205.4352	frames=1	43.5 ms
+P	point tricot - 18, 19 #65 t=223.719	ok cached=1 jumps=95 time=223.7190	frames=1	28.1 ms
+P	point tricot - 18, 19 #66 t=223.721	ok cached=1 jumps=95 time=223.7210	frames=1	11.7 ms
+P	point tricot - 18, 19 #67 t=225.784822	ok cached=1 jumps=96 time=225.7848	frames=1	45.3 ms
+P	point tricot - 18, 19 #68 t=236.54	ok cached=1 jumps=97 time=236.5400	frames=1	17.4 ms
+P	point tricot - 18, 19 #69 t=237.680314	ok cached=1 jumps=98 time=237.6803	frames=1	32.3 ms
+P	point tricot - 18, 19 #70 t=238.778495	ok cached=1 jumps=99 time=238.7785	frames=1	4.8 ms
+P	point tricot - 18, 19 #71 t=238.780495	ok cached=1 jumps=99 time=238.7805	frames=1	3.0 ms
+P	point tricot - 18, 19 #72 t=239.175076	ok cached=1 jumps=100 time=239.1751	frames=1	3.7 ms
+P	point tricot - 18, 19 #73 t=239.740055	ok cached=1 jumps=101 time=239.7401	frames=1	4.9 ms
+P	point tricot - 18, 19 #74 t=240.584333	ok cached=1 jumps=102 time=240.5843	frames=1	8.5 ms
+P	point tricot - 18, 19 #75 t=241.141667	ok cached=1 jumps=103 time=241.1417	frames=1	42.8 ms
+P	point tricot - 18, 19 #76 t=241.213016	ok cached=1 jumps=103 time=241.2130	frames=1	27.1 ms
+P	point tricot - 18, 19 #77 t=241.709016	ok cached=1 jumps=104 time=241.7090	frames=1	19.1 ms
+P	point tricot - 18, 19 #78 t=242.213016	ok cached=1 jumps=105 time=242.2130	frames=1	22.8 ms
+P	point tricot - 18, 19 #79 t=271.713016	ok cached=1 jumps=106 time=271.7130	frames=1	54.0 ms
+P	scenario b_seek f31	ok cached=1 jumps=107 time=200.0000	frames=13	111.2 ms
+P	scenario b_seek f91	ok cached=1 jumps=108 time=201.0000	frames=1	41.7 ms
+P	scenario d_song_change f59	ok cached=1 jumps=109 time=100.9833	frames=1	18.5 ms
+L	scenario d_song_change f62	ok cached=0 jumps=0 time=0.0333	frames=1	40.5 ms
+P	scenario d_song_change f66	ok cached=1 jumps=110 time=0.1000	frames=10	123.3 ms
+L	scenario e_live f0	ok cached=0 jumps=0 time=0.0000	frames=1	14.4 ms
+L	scenario e_live f15	ok cached=0 jumps=0 time=0.2500	frames=1	6.5 ms
+L	scenario e_live f30	ok cached=0 jumps=0 time=0.5000	frames=1	9.9 ms
+L	scenario e_live f45	ok cached=0 jumps=0 time=0.7500	frames=1	14.0 ms
+L	scenario e_live f60	ok cached=0 jumps=0 time=1.0000	frames=1	22.1 ms
+L	scenario e_live f75	ok cached=0 jumps=0 time=1.2500	frames=1	4.4 ms
+L	scenario e_live f100	ok cached=0 jumps=0 time=1.6667	frames=1	7.6 ms
+L	scenario e_live f120	ok cached=0 jumps=0 time=2.0000	frames=1	22.3 ms
+L	scenario e_live f121	ok cached=0 jumps=0 time=2.0167	frames=1	10.3 ms
+L	scenario e_live f140	ok cached=0 jumps=0 time=2.3333	frames=1	36.3 ms
+L	scenario e_live f150	ok cached=0 jumps=0 time=2.5000	frames=1	19.6 ms
+L	scenario e_live f185	ok cached=0 jumps=0 time=3.0833	frames=1	7.5 ms
+L	scenario e_live f210	ok cached=0 jumps=0 time=3.5000	frames=1	2.9 ms
+S	playing now #0	ok cached=1 jumps=111 time=190.1304	frames=82	432.1 ms	pack=Datsik, Excision - Swagga	wall_ms=1795062172499	src=go comrade-go
+S	playing now #1	ok cached=1 jumps=111 time=191.6456	frames=1	95.0 ms	pack=Datsik, Excision - Swagga	wall_ms=1795062174011	src=go comrade-go
+S	playing now #2	ok cached=1 jumps=111 time=193.2374	frames=1	11.3 ms	pack=Datsik, Excision - Swagga	wall_ms=1795062175606	src=go comrade-go
+S	playing now #3	ok cached=1 jumps=111 time=194.7497	frames=1	31.1 ms	pack=Datsik, Excision - Swagga	wall_ms=1795062177118	src=go comrade-go
+S	playing now #4	ok cached=1 jumps=111 time=196.2811	frames=1	77.1 ms	pack=Datsik, Excision - Swagga	wall_ms=1795062178651	src=go comrade-go
+S	playing now #5	ok cached=1 jumps=111 time=197.8670	frames=1	22.5 ms	pack=Datsik, Excision - Swagga	wall_ms=1795062180236	src=go comrade-go
+# SongInput selfcheck device run: 184 jobs, 0 failed, 13.1 s -> /data/data/com.termux/files/home/.shader/songinput-test/device.bin

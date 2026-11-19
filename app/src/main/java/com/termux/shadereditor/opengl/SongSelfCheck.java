@@ -44,6 +44,9 @@ import java.util.Map;
  * <p>Request file, one job per line, tab-separated:
  * <br>P &lt;label&gt; &lt;pack file&gt; &lt;t seconds&gt;   -- that pack at heard time t (fixed clock, "playing")
  * <br>L &lt;label&gt; &lt;slow&gt; &lt;live_inputs json&gt; -- live mode with these scripted live inputs (scenario e seam)
+ * <br>S &lt;label&gt;                              -- the song that PLAYS NOW by the real song clock (waits up to 20 s
+ * for its pack); the status line names the pack, the clock source and the wall clock of the frame
+ * <br>W &lt;label&gt; &lt;ms&gt;                         -- wait (no record)
  * <br>Output: &lt;out&gt;.bin = 1024 float32 LE per job in request order (NaN when a job failed),
  * &lt;out&gt;.txt = one status line per job.
  */
@@ -113,8 +116,15 @@ public final class SongSelfCheck {
 			GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D,
 					ids[0], 0);
 			int status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER);
+			String target = "R32F";
+			if (status != GLES20.GL_FRAMEBUFFER_COMPLETE) {       // no single-channel float target: RGBA32F
+				GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_RGBA32F, W, H, 0, GLES20.GL_RGBA, GLES20.GL_FLOAT,
+						null);
+				status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER);
+				target = "RGBA32F";
+			}
 			if (status != GLES20.GL_FRAMEBUFFER_COMPLETE) {
-				throw new IllegalStateException("R32F render target incomplete: 0x" + Integer.toHexString(status));
+				throw new IllegalStateException("float render target incomplete: 0x" + Integer.toHexString(status));
 			}
 			device.resetState();
 			BuiltinSongUniforms song = new BuiltinSongUniforms(context);
@@ -128,9 +138,9 @@ public final class SongSelfCheck {
 			ByteBuffer rec = ByteBuffer.allocate(W * H * 4).order(ByteOrder.LITTLE_ENDIAN);
 			int[] maxTex = new int[1];
 			GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_SIZE, maxTex, 0);
-			txt.println(String.format(Locale.US, "# %s | GL %s | %s | max texture %d | self-check compile %.0f ms",
+			txt.println(String.format(Locale.US, "# %s | GL %s | %s | max texture %d | target %s | self-check compile %.0f ms",
 					names.logLine(), GLES20.glGetString(GLES20.GL_VERSION), GLES20.glGetString(GLES20.GL_RENDERER),
-					maxTex[0], compileMs));
+					maxTex[0], target, compileMs));
 			int jobs = 0, failed = 0;
 			try (BufferedReader r = new BufferedReader(new InputStreamReader(new java.io.FileInputStream(request),
 					StandardCharsets.UTF_8))) {
@@ -140,7 +150,12 @@ public final class SongSelfCheck {
 						continue;
 					}
 					String[] f = line.split("\t", 4);
+					if (f[0].equals("W")) {
+						Thread.sleep(Long.parseLong(f[2]));
+						continue;
+					}
 					long j0 = System.nanoTime();
+					String extra = "";
 					String state;
 					int frames = 0;
 					try {
@@ -175,6 +190,26 @@ public final class SongSelfCheck {
 							long now = System.nanoTime();
 							song.beginFrame(now, now);
 							frames++;
+						} else if (f[0].equals("S")) {
+							song.debugLive = null;
+							song.debugSnap = null;                    // the real song clock
+							long deadline = System.nanoTime() + 20_000_000_000L;
+							long now, wallMs;
+							while (true) {
+								now = System.nanoTime();
+								wallMs = System.currentTimeMillis();
+								song.beginFrame(now, now);
+								frames++;
+								if (song.cachedPack() != null) {
+									break;
+								}
+								if (now > deadline) {
+									throw new IllegalStateException("no cached song is playing (live mode after 20 s)");
+								}
+								Thread.sleep(4);
+							}
+							extra = "\tpack=" + song.cachedPack() + "\twall_ms=" + wallMs + "\tsrc="
+									+ song.clockSource();
 						} else {
 							throw new IllegalStateException("unknown job " + f[0]);
 						}
@@ -208,8 +243,8 @@ public final class SongSelfCheck {
 					}
 					bin.write(rec.array());
 					jobs++;
-					txt.println(String.format(Locale.US, "%s\t%s\t%s\tframes=%d\t%.1f ms", f[0], f[1], state, frames,
-							(System.nanoTime() - j0) / 1e6));
+					txt.println(String.format(Locale.US, "%s\t%s\t%s\tframes=%d\t%.1f ms%s", f[0], f[1], state, frames,
+							(System.nanoTime() - j0) / 1e6, extra));
 				}
 			}
 			song.debugSnap = null;
@@ -220,7 +255,8 @@ public final class SongSelfCheck {
 			txt.println("# " + done);
 			SongRuntime.log(done);
 		} catch (Throwable e) {
-			SongRuntime.log("SongInput error selfcheck: " + e);
+			SongRuntime.log("SongInput error selfcheck: " + e + (e.getCause() != null ? " <- " + e.getCause() : ""));
+			android.util.Log.w(SongRuntime.TAG, "selfcheck", e);
 		} finally {
 			if (dpy != EGL14.EGL_NO_DISPLAY) {
 				EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);

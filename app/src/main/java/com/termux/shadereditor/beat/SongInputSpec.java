@@ -15,7 +15,18 @@ import java.util.regex.Pattern;
  * declares (the opt-in set, B.1).
  */
 public final class SongInputSpec {
-	private static final int U = Pattern.UNICODE_CHARACTER_CLASS;
+	// \w and \b as Python's re (Unicode). The JVM needs UNICODE_CHARACTER_CLASS for that; Android's regex engine
+	// is always Unicode and REJECTS the flag (IllegalArgumentException), so it is only used where it exists.
+	private static final int U = unicodeFlag();
+
+	private static int unicodeFlag() {
+		try {
+			Pattern.compile("\\w", Pattern.UNICODE_CHARACTER_CLASS);
+			return Pattern.UNICODE_CHARACTER_CLASS;
+		} catch (IllegalArgumentException e) {
+			return 0;
+		}
+	}
 	private static final Pattern SONG_ID = Pattern.compile("\\bsong_\\w+", U);
 	private static final Pattern SONG_MACRO = Pattern.compile("\\bSONG_\\w+", U);
 	private static final Pattern DEFINE = Pattern.compile("^[ \\t]*#[ \\t]*define[ \\t]+(SONG_\\w+)[ \\t]*(.*?)[ \\t]*$",

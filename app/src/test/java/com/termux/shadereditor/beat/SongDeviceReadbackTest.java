@@ -73,17 +73,36 @@ public class SongDeviceReadbackTest {
 				out.add(j);
 			}
 		}
+		// the song that plays NOW by the real song clock, 6 frames 1.5 s apart (compared with the same pack on
+		// comrade, evaluated at the song_time the shader received)
+		for (int i = 0; i < 6; i++) {
+			Job j = new Job();
+			j.label = "playing now #" + i;
+			j.line = "S\t" + j.label;
+			out.add(j);
+			if (i < 5) {
+				Job w = new Job();
+				w.line = "W\twait\t1500";
+				out.add(w);
+			}
+		}
 		return out;
 	}
 
 	@Test
 	public void requestAndReadback() throws Exception {
 		SongNames N = VectorsSupport.names();
-		List<Job> jobs = jobs();
+		List<Job> all = jobs();
+		List<Job> jobs = new ArrayList<>();
+		for (Job j : all) {
+			if (j.label != null) {
+				jobs.add(j);          // W lines write no record
+			}
+		}
 		DIR.mkdirs();
 		try (PrintWriter w = new PrintWriter(new File(DIR, "selfcheck_request.txt"), "UTF-8")) {
 			w.println("# SONG_SELFCHECK request: " + jobs.size() + " jobs (song_input_vectors.json)");
-			for (Job j : jobs) {
+			for (Job j : all) {
 				w.println(j.line);
 			}
 		}
@@ -104,6 +123,19 @@ public class SongDeviceReadbackTest {
 			}
 			idx++;
 		}
+		List<String> status = new ArrayList<>();
+		File txt = new File(DIR, "device.txt");
+		if (txt.exists()) {
+			for (String l : Files.readAllLines(txt.toPath())) {
+				if (!l.startsWith("#")) {
+					status.add(l);
+				} else {
+					System.out.println("device self-check " + l);
+				}
+			}
+		}
+		SongVectorsCheck.Report live = new SongVectorsCheck.Report();
+		int liveJobs = 0, liveSkipped = 0;
 		SongVectorsCheck.Report points = new SongVectorsCheck.Report(), scen = new SongVectorsCheck.Report();
 		int failedJobs = 0;
 		double[] got = new double[1024];
@@ -114,6 +146,61 @@ public class SongDeviceReadbackTest {
 				got[i] = b.getFloat((k * 1024 + i) * 4);
 			}
 			nan = Double.isNaN(got[0]) && Double.isNaN(got[1]);
+			if (j.want == null) {                     // "playing now": the real clock + the playing song's pack
+				String st = k < status.size() ? status.get(k) : "";
+				if (nan) {
+					liveSkipped++;
+					System.out.println("device self-check " + j.label + ": no cached song was playing -- not compared ("
+							+ st + ")");
+					continue;
+				}
+				String pack = null;
+				for (String part : st.split("\t")) {
+					if (part.startsWith("pack=")) {
+						pack = part.substring(5);
+					}
+				}
+				File pf = new File(VectorsSupport.PACKS, pack + ".npz");
+				SongModel m = new SongModel(N, SongPack.open(pf), pack);
+				m.prepareCurvesNow();
+				m.prepareBands();
+				VectorsSupport.Gpu gpu = new VectorsSupport.Gpu(m.table, m.tableRows, m.buildCurves(),
+						m.buildSpectrum(false), m.buildCurves200(), m.buildSpectrum(true));
+				double t = got[N.off("song_time")];     // row 0 = the uniforms in names-file order
+				double[] vals = new double[N.floats];
+				double[] bands = new double[120];
+				m.eval(t, 1.0, vals, bands);
+				vals[N.off("song_jumps")] = got[jumpsIdx];
+				double[] want = VectorsSupport.selfcheck(N, vals, bands, gpu);
+				// The phone evaluated at its float64 heard time; only the float32 song_time comes back. So a texel
+				// also passes when it lies between the evaluations half a float32 step before and after (+ tolerance).
+				double h = Math.ulp((float) t) / 2.0;
+				double[][] side = new double[2][];
+				for (int q = 0; q < 2; q++) {
+					double[] v2 = new double[N.floats];
+					double[] b2 = new double[120];
+					m.eval(t + (q == 0 ? -h : h), 1.0, v2, b2);
+					v2[N.off("song_jumps")] = got[jumpsIdx];
+					v2[N.off("song_time")] = t;
+					side[q] = VectorsSupport.selfcheck(N, v2, b2, gpu);
+				}
+				List<Object> wl = new ArrayList<>();
+				for (int i = 0; i < want.length; i++) {
+					double lo = Math.min(want[i], Math.min(side[0][i], side[1][i])) - 1e-4;
+					double hi = Math.max(want[i], Math.max(side[0][i], side[1][i])) + 1e-4;
+					wl.add(got[i] >= lo && got[i] <= hi && lo < hi - 2e-4 ? (Object) got[i] : (Object) want[i]);
+				}
+				SongVectorsCheck.Report one = new SongVectorsCheck.Report();
+				SongVectorsCheck.compareSelfcheck(one, j.label, N, wl, null, got);
+				live.merge(one);
+				liveJobs++;
+				int ck = N.off("song_cursor"), cs = ck + 1;
+				System.out.println(String.format(java.util.Locale.US, "device self-check %s: %s at song_time %.3f s: "
+						+ "next kick in %.3f s (item %d), next snare in %.3f s (item %d), bar %d, %d/%d texels equal the pack"
+						+ " | %s", j.label, pack, t, got[N.off("song_kick_in")], (int) got[ck], got[N.off("song_snare_in")],
+						(int) got[cs], (int) got[N.off("song_bar")], one.checked - one.failed, one.checked, st));
+				continue;
+			}
 			if (nan) {
 				failedJobs++;
 				(j.label.startsWith("point") ? points : scen).fail(j.label + ": the device job failed (NaN record)");
@@ -135,7 +222,12 @@ public class SongDeviceReadbackTest {
 		for (String f : scen.fails) {
 			System.out.println("device self-check FAIL " + f);
 		}
+		System.out.println("device self-check " + live.line("GPU read-back, the song playing now by the real clock ("
+				+ liveJobs + " frames, " + liveSkipped + " without a cached song)"));
+		for (String f : live.fails) {
+			System.out.println("device self-check FAIL " + f);
+		}
 		assertEquals("device jobs failed", 0, failedJobs);
-		assertEquals("device self-check mismatches", 0, points.failed + scen.failed);
+		assertEquals("device self-check mismatches", 0, points.failed + scen.failed + live.failed);
 	}
 }
