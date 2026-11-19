@@ -119,6 +119,94 @@ public final class MusicState {
 			}
 		}
 
+		/**
+		 * The same song from its v2 pack (2026-11-19: beatmaps.json retired on the phone). Fields as
+		 * beatmaps-sync-pixel exported them: sections (start, start beat, 8 scores, repeat id), drops,
+		 * downbeats, beats_per_bar, rel_* averaged per beat interval as u8 (per_beat()).
+		 */
+		@NonNull
+		static Song fromModel(@NonNull SongModel m) throws java.io.IOException {
+			Song s = new Song();
+			s.beats = m.beats;
+			s.bpb = Math.max(1, m.usual);
+			s.duration = m.dur;
+			s.downbeats = m.db;
+			int nd = 0;
+			for (java.util.Map<String, Object> e : m.drops) {
+				if ("drop".equals(e.get("type"))) {
+					nd++;
+				}
+			}
+			s.drops = new double[nd];
+			nd = 0;
+			for (int i = 0; i < m.drops.size(); i++) {
+				if ("drop".equals(m.drops.get(i).get("type"))) {
+					s.drops[nd++] = m.dropT[i];
+				}
+			}
+			int n = m.sec.size();
+			s.secStart = new double[n];
+			s.secStartBeat = new double[n];
+			s.secScore = new double[n][8];
+			s.secRepeat = new int[n];
+			for (int i = 0; i < n; i++) {
+				java.util.Map<String, Object> sec = m.sec.get(i);
+				s.secStart[i] = m.secT[i];
+				s.secStartBeat[i] = m.secStartBeat[i];
+				Object sc = sec.get("score");
+				for (int k = 0; k < 8; k++) {
+					s.secScore[i][k] = MiniJson.g(sc, AXES[k]);
+				}
+				s.secRepeat[i] = (int) MiniJson.g(sec, "repeat_id");
+			}
+			s.rel = new byte[LIVE][];
+			double fps = 60.0;
+			for (int k = 0; k < LIVE; k++) {
+				SongPack.Arr a = m.pack.arr("rel_" + AXES[k]);
+				s.rel[k] = a == null ? new byte[0] : perBeatU8(a, fps, m.beats);
+			}
+			return s;
+		}
+
+		/** beatmaps-sync-pixel per_beat() + u8: mean of the frame curve over each beat interval. */
+		static byte[] perBeatU8(SongPack.Arr curve, double fps, double[] beats) {
+			int len = curve.length, n = beats.length;
+			int[] idx = new int[n];
+			for (int i = 0; i < n; i++) {
+				idx[i] = (int) Math.min(Math.max(Math.rint(beats[i] * fps), 0), len);
+			}
+			int tail;
+			if (n > 1) {
+				int[] d = new int[n - 1];
+				for (int i = 0; i < n - 1; i++) {
+					d[i] = idx[i + 1] - idx[i];
+				}
+				java.util.Arrays.sort(d);
+				double med = d.length % 2 == 1 ? d[d.length / 2] : 0.5 * (d[d.length / 2 - 1] + d[d.length / 2]);
+				tail = idx[n - 1] + (int) med;
+			} else {
+				tail = idx[n - 1] + 1;
+			}
+			byte[] out = new byte[n];
+			for (int i = 0; i < n; i++) {
+				int a = idx[i];
+				int next = i + 1 < n ? idx[i + 1] : Math.min(tail, len);
+				int b = Math.min(Math.max(next, a + 1), len);
+				double v;
+				if (b > a) {
+					double sum = 0;
+					for (int k = a; k < b; k++) {
+						sum += curve.d(k);
+					}
+					v = sum / (b - a);
+				} else {
+					v = curve.d(Math.min(a, len - 1));
+				}
+				out[i] = (byte) (int) Math.min(Math.max(Math.rint(v * 255.0), 0), 255);
+			}
+			return out;
+		}
+
 		private static double[] doubles(@Nullable JSONArray a) throws JSONException {
 			if (a == null) {
 				return new double[0];
@@ -250,6 +338,7 @@ public final class MusicState {
 	private double silentSince = -1;
 	private double songT;
 	private double lastT = -1;
+	private static final double LIVE_KICK_FULL_DB = 20.0;   // a 20 dB rise = strength 1
 	// live onsets
 	private final double[] onFast = new double[3];
 	private final double[] onSlow = new double[3];
@@ -257,6 +346,17 @@ public final class MusicState {
 	private final double[] onLast = {-1, -1, -1};
 	private final double[] onsetHist = new double[256];
 	private int onsetHead, onsetCount;
+	// v136 song inputs (SONG_INPUT_SPEC.md decision 5): group-0 onsets = the phone's live "kick" list.
+	// Copy-on-write, newest last, at most 64: (System.nanoTime of the frame, strength 0..1, beat count then).
+	private volatile double[][] liveKicks = new double[0][];
+	private long curNanos;
+	private double curCount;
+
+	/** The latest live low-band onsets (the song layer's live kick list); any thread. */
+	@NonNull
+	public double[][] liveKicks() {
+		return liveKicks;
+	}
 	// cache
 	@Nullable
 	private Song song;
@@ -297,6 +397,8 @@ public final class MusicState {
 		if (lin != null) {        // t = JDSP frame time; only frames advance the live part
 			double dt = lastT < 0 || t < lastT ? 1.0 / 60.0 : Math.min(Math.max(t - lastT, 1e-3), 0.25);
 			lastT = t;
+			curNanos = nanos;
+			curCount = beatCount;
 			live(liveRaw(lin, rms, beatConf, t), dt, t, nanos, beatCount);
 		}
 		Song s = song;
@@ -352,6 +454,15 @@ public final class MusicState {
 			boolean above = onFast[g] - onSlow[g] > ONSET_DB;
 			if (above && !onAbove[g] && t - onLast[g] > ONSET_REFRACT_S) {
 				onLast[g] = t;
+				if (g == 0) {
+					// strength = how far the low band rose above its baseline (package D interpretation 6), 0..1
+					double[][] old = liveKicks;
+					int keep = Math.min(old.length, 63);
+					double[][] nk = new double[keep + 1][];
+					System.arraycopy(old, old.length - keep, nk, 0, keep);
+					nk[keep] = new double[]{curNanos, clamp((db - onSlow[g]) / LIVE_KICK_FULL_DB), curCount};
+					liveKicks = nk;
+				}
 				onsetHist[onsetHead] = t;
 				onsetHead = (onsetHead + 1) % onsetHist.length;
 				onsetCount = Math.min(onsetCount + 1, onsetHist.length);

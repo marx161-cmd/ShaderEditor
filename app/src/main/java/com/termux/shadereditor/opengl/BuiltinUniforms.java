@@ -49,6 +49,8 @@ final class BuiltinUniforms {
 	private final BuiltinSystemUniforms systemUniforms;
 	@NonNull
 	private final BuiltinCameraUniforms cameraUniforms;
+	@NonNull
+	private final BuiltinSongUniforms songUniforms;   // v136 song inputs (SONG_INPUT_SPEC.md)
 	private final ExternalTextureBridge externalTextures;
 
 	@Nullable
@@ -69,6 +71,7 @@ final class BuiltinUniforms {
 		sensorUniforms = new BuiltinSensorUniforms(context);
 		systemUniforms = new BuiltinSystemUniforms(context);
 		cameraUniforms = new BuiltinCameraUniforms(context);
+		songUniforms = new BuiltinSongUniforms(context);
 		externalTextures = new ExternalTextureBridge();
 	}
 
@@ -83,7 +86,8 @@ final class BuiltinUniforms {
 			@NonNull ShaderTextureResources textureResources,
 			boolean multipass,
 			@NonNull List<ExternalTextureSpec> externalTextureSpecs,
-			boolean gles3) {
+			boolean gles3,
+			boolean usesSong) {
 		releaseModules();
 		this.fTimeMax = fTimeMax;
 		this.textureResources = textureResources;
@@ -98,6 +102,7 @@ final class BuiltinUniforms {
 		sensorUniforms.configure(device, programs);
 		systemUniforms.configure(device, programs);
 		cameraUniforms.configure(device, programs, textureResources);
+		songUniforms.configure(device, programs, usesSong, gles3);
 		externalTextures.configure(
 				device,
 				externalTextureSpecs,
@@ -189,6 +194,12 @@ final class BuiltinUniforms {
 
 	@Nullable
 	PreparedFrame beginFrame(@Nullable GlTexture2D backBufferTexture) {
+		return beginFrame(backBufferTexture, 0L);
+	}
+
+	/** songInstantNs = when this frame is shown (0 = unknown: now); the song clock is evaluated there, once. */
+	@Nullable
+	PreparedFrame beginFrame(@Nullable GlTexture2D backBufferTexture, long songInstantNs) {
 		var bindings = programBindings;
 		if (bindings == null || bindings.isEmpty()) {
 			return null;
@@ -198,7 +209,9 @@ final class BuiltinUniforms {
 		float delta = (now - startTime) / NS_PER_SECOND;
 
 		cameraUniforms.updateFrame();
+		songUniforms.beginFrame(songInstantNs > 0 ? songInstantNs : now, now);
 
+		int programIndex = 0;
 		for (ProgramBindings b : bindings) {
 			b.clear();
 			bindFrameUniforms(b, delta);
@@ -207,6 +220,7 @@ final class BuiltinUniforms {
 			cameraUniforms.apply(b);
 			externalTextures.apply(b, now);
 			textureResources.applyTo(b);
+			songUniforms.apply(b, programIndex++);
 		}
 
 		if (backBufferTexture != null) {
@@ -227,6 +241,7 @@ final class BuiltinUniforms {
 	}
 
 	void clearConfiguration() {
+		songUniforms.discardContext();
 		fTimeMax = DEFAULT_FTIME_MAX;
 		textureResources = ShaderTextureResources.empty();
 		programBindings = null;
@@ -245,6 +260,7 @@ final class BuiltinUniforms {
 		sensorUniforms.release();
 		systemUniforms.release();
 		cameraUniforms.release();
+		songUniforms.release();
 	}
 
 	// KEEP_STATE: time stands still while hidden (the clock skips the paused span, frame keeps counting).
@@ -288,6 +304,7 @@ final class BuiltinUniforms {
 		sensorUniforms.release();
 		systemUniforms.release();
 		cameraUniforms.release();
+		songUniforms.release();
 		externalTextures.release();
 	}
 

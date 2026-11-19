@@ -251,7 +251,8 @@ public class ShaderRenderer implements GLSurfaceView.Renderer {
 				programManager.getTextureResources(),
 				programManager.isMultipass(),
 				programManager.getExternalTextures(),
-				programManager.isGles3());
+				programManager.isGles3(),
+				programManager.usesSongInputs());
 	}
 
 	// The source changed while the context is alive (KEEP_STATE pause, or "Update wallpaper"
@@ -328,6 +329,12 @@ public class ShaderRenderer implements GLSurfaceView.Renderer {
 		}
 	}
 
+	// v136 song inputs (SONG_INPUT_SPEC.md C.1): "now" = the instant this frame is SHOWN -- presentNs for FPS_CAP
+	// frames (paced vsync + 50 ms, what the sim feed uses), else now + one vsync.
+	private long songInstant() {
+		return presentNs > 0 ? presentNs : System.nanoTime() + (long) (1e9f / Math.max(refreshRate, 1f));
+	}
+
 	private void renderSinglePassFrame() {
 		var surfaceProgram = programManager.getSurfaceProgram();
 		var mainProgram = programManager.getMainProgram();
@@ -356,7 +363,7 @@ public class ShaderRenderer implements GLSurfaceView.Renderer {
 			}
 		}
 
-		var frame = builtinUniforms.beginFrame(renderPipeline.getBackTexture());
+		var frame = builtinUniforms.beginFrame(renderPipeline.getBackTexture(), songInstant());
 		if (frame == null) {
 			device.clear(GLES20.GL_COLOR_BUFFER_BIT |
 					GLES20.GL_DEPTH_BUFFER_BIT);
@@ -390,7 +397,7 @@ public class ShaderRenderer implements GLSurfaceView.Renderer {
 			return;
 		}
 
-		var frame = builtinUniforms.beginFrame(null);
+		var frame = builtinUniforms.beginFrame(null, songInstant());
 		if (frame == null) {
 			device.clear(GLES20.GL_COLOR_BUFFER_BIT |
 					GLES20.GL_DEPTH_BUFFER_BIT);

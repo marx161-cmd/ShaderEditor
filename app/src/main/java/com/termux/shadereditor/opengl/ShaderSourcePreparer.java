@@ -123,6 +123,20 @@ final class ShaderSourcePreparer {
 				externalTextures);
 	}
 
+	/** The author's compilation units: the whole source, or preamble + each section's text (multipass). */
+	@NonNull
+	static List<String> compilationUnits(@NonNull String source) {
+		ShaderSectionParser.Parsed parsed = ShaderSectionParser.parse(source);
+		if (!parsed.isMultipass()) {
+			return List.of(source);
+		}
+		List<String> units = new ArrayList<>();
+		for (ShaderSectionParser.Section section : parsed.sections()) {
+			units.add(parsed.preamble() + section.body());
+		}
+		return units;
+	}
+
 	@NonNull
 	private static PreparedShaderSource prepareSinglePass(
 			@NonNull String source,
@@ -284,6 +298,9 @@ final class ShaderSourcePreparer {
 
 			if (type == null || name == null) {
 				continue;
+			}
+			if (name.startsWith("song_")) {
+				continue;   // v136: the song family is bound by BuiltinSongUniforms, never a database texture
 			}
 
 			if (backBufferParameters != null &&

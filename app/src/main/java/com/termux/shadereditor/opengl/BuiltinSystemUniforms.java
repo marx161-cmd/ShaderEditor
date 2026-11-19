@@ -143,6 +143,7 @@ final class BuiltinSystemUniforms {
 	private static final float SHAPE_EXP = 3.0f;          // renderer.py SHAPE_EXP (bass accum)
 	// Shared beat clock, held only while a shader uses a beat uniform.
 	private boolean hasBeat;
+	private boolean hasBeatAlias;   // v136: u_beat_count / _phase / _conf / _bpm, u_tbeat
 	private boolean hasKnock;   // v124: uniform float knockCount
 	// u_ms_* (beat/MusicState.java, same names + meanings as shader-backdrop music_state.py)
 	private static final String[] MUSIC_UNIFORMS = {"u_ms_source", "u_ms_cur_a", "u_ms_cur_b",
@@ -242,6 +243,12 @@ final class BuiltinSystemUniforms {
 				ShaderRenderer.UNIFORM_BEAT_SOURCE}) {
 			hasBeat |= anyHasUniform(device, programs, name);
 		}
+		// v136 aliases (SONG_INPUT_SPEC.md E.1): the desktop's spellings of the same beat clock
+		hasBeatAlias = false;
+		for (String name : new String[]{"u_beat_count", "u_beat_phase", "u_beat_conf", "u_beat_bpm", "u_tbeat"}) {
+			hasBeatAlias |= anyHasUniform(device, programs, name);
+		}
+		hasBeat |= hasBeatAlias;
 		// music-state layer (beat/MusicState.java): needs the clock too
 		hasMusic = false;
 		for (String name : MUSIC_UNIFORMS) {
@@ -299,6 +306,13 @@ final class BuiltinSystemUniforms {
 			bindings.setFloat(ShaderRenderer.UNIFORM_BEAT_CONF, (float) beat.conf);
 			bindings.setFloat(ShaderRenderer.UNIFORM_BEAT_BPM, (float) beat.bpm);
 			bindings.setInt(ShaderRenderer.UNIFORM_BEAT_SOURCE, beat.source);
+			if (hasBeatAlias) {
+				bindings.setFloat("u_beat_count", (float) count);
+				bindings.setFloat("u_beat_phase", (float) (count - Math.floor(count)));
+				bindings.setFloat("u_beat_conf", (float) beat.conf);
+				bindings.setFloat("u_beat_bpm", (float) beat.bpm);
+				bindings.setFloat("u_tbeat", beat.bpm > 0 ? (float) (60.0 / beat.bpm) : 0f);
+			}
 			if (hasMusic) {
 				MusicState.Snapshot m = clock.music();
 				bindings.setFloat("u_ms_source", m.source);

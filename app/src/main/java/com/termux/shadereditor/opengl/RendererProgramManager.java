@@ -120,11 +120,53 @@ final class RendererProgramManager {
 		return version == 3;
 	}
 
+	/** v136: the source mentions the song_ family at all (else the song layer is never looked at). */
+	boolean usesSongInputs() {
+		return sourceText != null && sourceText.contains("song_") && SONG_WORD.matcher(sourceText).find();
+	}
+
+	// a WORD that starts with song_ / SONG_ ("u_ms_song_pos" is not one)
+	private static final java.util.regex.Pattern SONG_WORD =
+			java.util.regex.Pattern.compile("\\b(?:song|SONG)_\\w");
+
+	// v136 song inputs (SONG_INPUT_SPEC.md B.2): unknown names, stale helper constants, wrong types, missing
+	// highp -> load errors with the names file's exact messages, for single-pass AND multipass sources.
+	@NonNull
+	private List<ShaderError> songInputErrors(@NonNull Context context) {
+		String src = sourceText;
+		if (src == null || !(src.contains("song_") || src.contains("SONG_")) || !SONG_WORD.matcher(src).find()) {
+			return List.of();
+		}
+		var names = com.termux.shadereditor.beat.SongRuntime.names(context);
+		if (names == null) {
+			return List.of();
+		}
+		var spec = new com.termux.shadereditor.beat.SongInputSpec(names);
+		List<String> messages = new ArrayList<>();
+		for (String unit : ShaderSourcePreparer.compilationUnits(src)) {
+			for (String m : spec.validate(unit)) {
+				if (!messages.contains(m)) {
+					messages.add(m);
+				}
+			}
+		}
+		List<ShaderError> out = new ArrayList<>(messages.size());
+		for (String m : messages) {
+			out.add(ShaderError.createGeneral(m));
+			com.termux.shadereditor.beat.SongRuntime.log("SongInput error " + m);
+		}
+		return out;
+	}
+
 	@NonNull
 	ReloadResult reload(@NonNull Context context, @NonNull GlDevice device) {
 		clearPrograms();
 
 		var textureErrors = textureResources.load(context, device);
+		var songErrors = songInputErrors(context);
+		if (!songErrors.isEmpty()) {
+			return ReloadResult.failure(textureErrors, songErrors);
+		}
 
 		if (preparedShaderSource.isMultipass()) {
 			return reloadMultiPass(textureErrors, device);

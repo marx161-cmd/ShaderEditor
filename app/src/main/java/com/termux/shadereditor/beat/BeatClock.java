@@ -2,10 +2,17 @@ package com.termux.shadereditor.beat;
 
 import android.content.ComponentName;
 import android.content.Context;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
@@ -51,6 +58,12 @@ import com.termux.shadereditor.service.NotificationService;
  *   beat_session.py (gates, duration rule, map_lookup);</li>
  *   <li>publishes a snapshot the renderer extrapolates between frames.</li>
  * </ul>
+ * 2026-11-19 (v136, SONG_INPUT_SPEC.md P3 + decision A): beatmaps.json is retired. The playing song is
+ * found in the small song index (~/.shader/song_index.json, SongIndex) by what the player reports, and
+ * its own v2 pack (~/.shader/features_v2) supplies the grid + the u_ms_* song (SongLoader, identity
+ * checked). A PAUSED session keeps its song (song clock frozen); a MediaController.Callback refreshes at
+ * once; the go file is stat'ed every loop and understands "pause"; offsets are per output
+ * (~/.shader/song_offsets.json). The song clock snapshot (SongClock.Snap) is published for the renderer.
  */
 public final class BeatClock {
 	private static final String TAG = "BeatClock";
@@ -58,6 +71,12 @@ public final class BeatClock {
 	private static final File BANDS = new File(
 			"/data/data/com.termux.jdsp/files/bands.bin");
 	private static final File MAPS = new File(HOME, ".shader/beatmaps.json");
+	// v136: the legacy map file is a fallback ONLY when the song index is missing, and only up to this size
+	// (2026-11-19: a 63 MB beatmaps.json crash-looped the app with an OutOfMemoryError in JSONTokener)
+	private static final long MAPS_MAX_BYTES = 40L << 20;
+	public static final File INDEX = new File(HOME, ".shader/song_index.json");
+	public static final File PACKS = new File(HOME, ".shader/features_v2");
+	private static final File OFFSETS = new File(HOME, ".shader/song_offsets.json");
 	private static final File OFFSET = new File(HOME, ".shader/beat_offset_ms.txt");
 	private static final File LOG = new File(HOME, ".shader/beat_clock.log");
 	// Desktop go signal (scope.md 2026-10-10/11): comrade's ~/bin/shader-go-signal writes
@@ -234,11 +253,44 @@ public final class BeatClock {
 		double[] beats;
 		double medianIv;
 		@Nullable
-		MusicState.Song ms; // the analysis (beatmaps.json version 2), null for a plain map
+		MusicState.Song ms; // the analysis (beatmaps.json version 2 or the v2 pack), null for a plain map
+		@Nullable
+		SongIndex.Entry entry; // v136: the song index row (its pack loads asynchronously)
 	}
 
 	private List<Track> maps;
 	private long mapsModified;
+	@Nullable
+	private volatile SongIndex index;
+	private long indexModified;
+	private final SongClock.Offsets offsets = new SongClock.Offsets();
+	private volatile SongClock.Snap songSnap = SongClock.NONE;
+	private String route = "phone:speaker";
+	private volatile boolean routeDirty = true;
+	private long routeCheckedAt;
+	private volatile boolean pollNow;
+	@Nullable
+	private MediaController watched;
+	private final MediaController.Callback sessionCallback = new MediaController.Callback() {
+		@Override
+		public void onPlaybackStateChanged(@Nullable PlaybackState state) {
+			pollNow = true;
+		}
+
+		@Override
+		public void onMetadataChanged(@Nullable MediaMetadata metadata) {
+			pollNow = true;
+		}
+	};
+	private String sessionPkg = "";
+	private boolean goPaused;
+	private double goPausePos;
+	private String lastClockLog = "";
+	private double lastSnapT = Double.NaN;
+	private long lastSnapWall;
+	private boolean lastSnapPlaying;
+	// debug fixed clock (intent SONG_DEBUG_CLOCK): a pack + time instead of the player
+	private static volatile SongClock.Snap debugSnap;
 
 	private final BeatTracker tracker = new BeatTracker();
 	private MappedByteBuffer bands;
@@ -287,10 +339,18 @@ public final class BeatClock {
 		while (running && Thread.currentThread() == thread) {
 			try {
 				long now = System.nanoTime();
-				if (now - lastSessionPoll > 500_000_000L) {
+				if (pollNow || now - lastSessionPoll > 500_000_000L) {
+					pollNow = false;
 					lastSessionPoll = now;
 					pollSession();
 				}
+				if (readGo()) {                       // v136: stat every loop (8 ms), not every 500 ms
+					Track song = localPlaying() ? matched : desktopActive() ? goTrack : null;
+					music.setSong(song != null ? song.ms : null);
+				}
+				fillLoaded(matched);
+				fillLoaded(goTrack);
+				publishSong(now);
 				processTaps(now);
 				int fed = feedFrames(now);
 				if (fed == 0 && now - lastFrameNanos > 100_000_000L) {
@@ -417,7 +477,7 @@ public final class BeatClock {
 			return;
 		}
 		double t = heardPosition();
-		double[] got = mapLookup(song.beats, t, song.medianIv);
+		double[] got = song.beats == null || Double.isNaN(t) ? null : mapLookup(song.beats, t, song.medianIv);
 		if (got == null) {
 			tracker.clearReference();
 			return;
@@ -431,24 +491,159 @@ public final class BeatClock {
 				playback.getState() == PlaybackState.STATE_PLAYING;
 	}
 
-	/** The desktop's song (go signal) is playing as heard now. */
+	/** v136: the matched local song is playing OR paused (a pause keeps the song, C.3). */
+	private boolean localActive() {
+		return matched != null && playback != null &&
+				(playback.getState() == PlaybackState.STATE_PLAYING
+						|| playback.getState() == PlaybackState.STATE_PAUSED);
+	}
+
+	/** The desktop's song (go signal) is playing (or paused, v136) as heard now. */
 	private boolean desktopActive() {
 		if (goTrack == null) {
 			return false;
+		}
+		if (goPaused) {
+			return true;
 		}
 		long now = System.currentTimeMillis();
 		return now >= goStartMs - 5_000L && now <= goStartMs + (long) (goDurS * 1000.0) + 2_000L;
 	}
 
-	/** Position in the active cached song as heard (offset applied), NaN when none. */
+	/** Position in the active cached song as heard (offset of its output applied), NaN when none. */
 	private double heardPosition() {
 		if (localPlaying()) {
-			return songPosition() - offsetS;
+			return songPosition() - offsets.seconds(route);
 		}
-		if (desktopActive()) {
-			return (System.currentTimeMillis() - goStartMs) / 1000.0 - offsetS;
+		if (desktopActive() && !goPaused) {
+			return (System.currentTimeMillis() - goStartMs) / 1000.0 - offsets.seconds(SongClock.GO_ROUTE);
 		}
 		return Double.NaN;
+	}
+
+	/** The song clock for the renderer (C.1): a snapshot (t0 at wall0 = now, playing, speed). */
+	private void publishSong(long now) {
+		SongClock.Snap dbg = debugSnap;
+		SongClock.Snap snap;
+		if (dbg != null) {
+			snap = dbg;
+		} else if (matched != null && matched.entry != null
+				&& (localPlaying() || (localActive() && !(desktopActive() && !goPaused && goTrack.entry != null)))) {
+			// a local song that plays wins; a PAUSED local song only while comrade's song is not playing
+			boolean playing = playback.getState() == PlaybackState.STATE_PLAYING;
+			snap = new SongClock.Snap(matched.entry, songPosition() - offsets.seconds(route), now, playing,
+					playing ? playback.getPlaybackSpeed() : 1.0, playback.getLastPositionUpdateTime() > 0, route,
+					"session " + sessionPkg);
+		} else if (desktopActive() && goTrack.entry != null) {
+			double t = goPaused ? goPausePos - offsets.seconds(SongClock.GO_ROUTE)
+					: (System.currentTimeMillis() - goStartMs) / 1000.0 - offsets.seconds(SongClock.GO_ROUTE);
+			snap = new SongClock.Snap(goTrack.entry, t, now, !goPaused, 1.0, true, SongClock.GO_ROUTE, "go");
+		} else {
+			snap = SongClock.NONE;
+		}
+		SongClock.Snap old = songSnap;
+		songSnap = snap;
+		clockLog(old, snap, now);
+	}
+
+	/** "SongInput clock ..." on song change, play/pause and seek (P3 check). */
+	private void clockLog(SongClock.Snap old, SongClock.Snap snap, long now) {
+		String what = null;
+		if (!java.util.Objects.equals(old.key, snap.key)) {
+			what = snap.key == null ? "no song" : "song " + snap.entry.label();
+		} else if (snap.key != null && old.playing != snap.playing) {
+			what = snap.playing ? "play" : "pause";
+		} else if (snap.key != null && !Double.isNaN(lastSnapT)) {
+			double expect = lastSnapT + (now - lastSnapWall) / 1e9 * (lastSnapPlaying ? snap.speed : 0.0);
+			if (Math.abs(snap.t0 - expect) > 0.3) {
+				what = String.format(Locale.US, "seek %.2f -> %.2f", expect, snap.t0);
+			}
+		}
+		lastSnapT = snap.t0;
+		lastSnapWall = now;
+		lastSnapPlaying = snap.playing;
+		if (what != null) {
+			SongRuntime.log(String.format(Locale.US, "SongInput clock %s t=%.3f route=%s src=%s", what, snap.t0,
+					snap.route, snap.source));
+		}
+	}
+
+	/** The song clock; the debug fixed clock wins at once (not only on the next 8 ms loop). */
+	@NonNull
+	public SongClock.Snap songSnap() {
+		SongClock.Snap dbg = debugSnap;
+		return dbg != null ? dbg : songSnap;
+	}
+
+	public static final double BEAT_WRAP = BeatTracker.BEAT_WRAP;
+
+	/** The live low-band onsets (MusicState): (nanoTime, strength 0..1, wrapped beat count at the hit). */
+	@NonNull
+	public double[][] liveKicks() {
+		return music.liveKicks();
+	}
+
+	/** The active output's key and the offsets table (calibration, P5). */
+	@NonNull
+	public String route() {
+		SongClock.Snap s = songSnap;
+		return s.entry != null && !s.route.isEmpty() ? s.route : route;
+	}
+
+	/** Writes one route's measured offset (ms) into ~/.shader/song_offsets.json; picked up on the next poll. */
+	public void putOffset(@NonNull String routeKey, double ms) throws IOException {
+		offsets.put(OFFSETS, routeKey, ms);
+	}
+
+	public double offsetMs(@NonNull String routeKey) {
+		return offsets.seconds(routeKey) * 1000.0;
+	}
+
+	/** The song index if loaded (debug intents). */
+	@Nullable
+	public SongIndex index() {
+		return index;
+	}
+
+	/** The playing song's index row, its heard position now (NaN when none) -- for the sim feed etc. */
+	@Nullable
+	public SongIndex.Entry songEntry() {
+		return songSnap.entry;
+	}
+
+	/**
+	 * Debug fixed clock (intent SONG_DEBUG_CLOCK): this pack at t; null = off. running = the clock runs on
+	 * from t; else it stands at t but reports "playing" (speed 0), which is what the vectors' point checks are.
+	 */
+	public static void debugClock(@Nullable SongIndex.Entry e, double t, boolean playing) {
+		debugSnap = e == null ? null
+				: new SongClock.Snap(e, t, System.nanoTime(), true, playing ? 1.0 : 0.0, true, "debug", "debug");
+		SongRuntime.log(e == null ? "SongInput clock debug off"
+				: String.format(Locale.US, "SongInput clock debug %s t=%.3f %s", e.label(), t,
+						playing ? "playing" : "frozen"));
+	}
+
+	/** A matched track whose pack finished loading: its grid + u_ms_* song (SongLoader). */
+	private void fillLoaded(@Nullable Track t) {
+		if (t == null || t.entry == null || t.beats != null) {
+			return;
+		}
+		SongLoader l = SongRuntime.loader(context);
+		if (l == null) {
+			return;
+		}
+		SongLoader.Loaded x = l.ready(t.entry, 0);
+		if (x == null) {
+			return;
+		}
+		t.beats = x.beats;
+		t.medianIv = x.medianIv;
+		t.ms = x.music;
+		t.bpm = t.entry.bpm;
+		Track song = localPlaying() ? matched : desktopActive() ? goTrack : null;
+		if (song == t) {
+			music.setSong(t.ms);
+		}
 	}
 
 	private double songPosition() {
@@ -616,8 +811,18 @@ public final class BeatClock {
 	// --- media session + cache ---
 
 	private void pollSession() {
-		loadMapsIfChanged();
-		offsetS = readOffsetS();
+		loadIndexIfChanged();
+		if (index == null) {
+			loadMapsIfChanged();
+		}
+		offsets.refresh(OFFSETS, OFFSET);
+		offsetS = offsets.seconds(route);
+		long now = System.nanoTime();
+		if (routeDirty || now - routeCheckedAt > 5_000_000_000L) {
+			routeDirty = false;
+			routeCheckedAt = now;
+			updateRoute();
+		}
 		readGo();
 		try {
 			pollMediaSession();
@@ -627,44 +832,57 @@ public final class BeatClock {
 		}
 	}
 
-	private void readGo() {
-		if (!GO.exists() || GO.lastModified() == goModified) {
-			return;
+	/** The go file (comrade's song): go / pause / stop. Returns true when it changed. */
+	private boolean readGo() {
+		long mod = GO.lastModified();
+		if (mod == 0L || mod == goModified) {
+			return false;
 		}
-		goModified = GO.lastModified();
+		goModified = mod;
 		String line;
 		try (BufferedReader r = new BufferedReader(new FileReader(GO))) {
 			line = r.readLine();
 		} catch (IOException e) {
-			return;
+			return false;
 		}
-		if (line == null) {
-			return;
+		SongClock.GoLine g = SongClock.parseGo(line);
+		if (g == null) {
+			return false;
 		}
-		String[] f = line.trim().split(" ", 4);
-		if (f[0].equals("go") && f.length == 4) {
-			try {
-				goStartMs = Long.parseLong(f[1]);
-				goDurS = Double.parseDouble(f[2]);
-			} catch (NumberFormatException e) {
-				return;
-			}
-			goTrack = findByKey(f[3]);
+		if (g.kind.equals("go")) {
+			goStartMs = g.ms;
+			goDurS = g.value;
+			goPaused = false;
+			goTrack = findByKey(g.key);
 			if (goTrack != null && goDurS <= 0) {
-				goDurS = goTrack.beats[goTrack.beats.length - 1];
+				goDurS = goTrack.entry != null ? goTrack.entry.durationS : goTrack.beats[goTrack.beats.length - 1];
 			}
-			goLabel = "desktop '" + f[3] + "' " + (goTrack != null
+			goLabel = "desktop '" + g.key + "' " + (goTrack != null
 					? String.format(Locale.US, "-> analysis %.1f BPM", goTrack.bpm)
 					: "-> not analysed");
-		} else if (f[0].equals("stop")) {
+		} else if (g.kind.equals("pause")) {
+			// v136 (SONG_INPUT_SPEC.md C.3): comrade paused; t freezes at the heard position it sends
+			Track t = findByKey(g.key);
+			if (t != null) {
+				goTrack = t;
+			}
+			goPaused = true;
+			goPausePos = g.value;
+			goLabel = "desktop paused at " + String.format(Locale.US, "%.2f s", g.value);
+		} else {
 			goTrack = null;
+			goPaused = false;
 			goLabel = "desktop stopped";
 		}
 		Log.i(TAG, goLabel);
+		return true;
 	}
 
 	@Nullable
 	private Track findByKey(String key) {
+		if (index != null) {
+			return trackFor(index.byKey(key));
+		}
 		if (maps == null) {
 			return null;
 		}
@@ -691,6 +909,7 @@ public final class BeatClock {
 
 	private void pollMediaSession() {
 		MediaController playing = null;
+		MediaController paused = null;
 		try {
 			MediaSessionManager msm = context.getSystemService(MediaSessionManager.class);
 			List<MediaController> sessions = msm.getActiveSessions(
@@ -706,11 +925,18 @@ public final class BeatClock {
 					playing = c;
 					break;
 				}
+				// v136: the matched song's session while PAUSED keeps the song (C.3)
+				if (paused == null && s != null && s.getState() == PlaybackState.STATE_PAUSED
+						&& sessionKey != null && sessionKey.equals(keyOf(c))) {
+					paused = c;
+				}
 			}
 		} catch (SecurityException e) {
 			// Notification access not granted: live tracker only.
 		}
-		if (playing == null) {
+		MediaController active = playing != null ? playing : paused;
+		watch(active);
+		if (active == null) {
 			playback = null;
 			if (sessionKey != null) {
 				sessionKey = null;
@@ -719,25 +945,145 @@ public final class BeatClock {
 			}
 			return;
 		}
-		playback = playing.getPlaybackState();
-		MediaMetadata md = playing.getMetadata();
-		String artist = md != null ? nz(md.getString(MediaMetadata.METADATA_KEY_ARTIST)) : "";
-		String title = md != null ? nz(md.getString(MediaMetadata.METADATA_KEY_TITLE)) : "";
-		long durMs = md != null ? md.getLong(MediaMetadata.METADATA_KEY_DURATION) : 0;
-		String key = playing.getPackageName() + "|" + artist + "|" + title + "|" + durMs;
+		playback = active.getPlaybackState();
+		MediaMetadata md = active.getMetadata();
+		String key = keyOf(active);
 		if (key.equals(sessionKey)) {
 			return;
 		}
+		String artist = md != null ? nz(md.getString(MediaMetadata.METADATA_KEY_ARTIST)) : "";
+		String title = md != null ? nz(md.getString(MediaMetadata.METADATA_KEY_TITLE)) : "";
+		String mediaId = md != null ? nz(md.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)) : "";
+		long durMs = md != null ? md.getLong(MediaMetadata.METADATA_KEY_DURATION) : 0;
 		sessionKey = key;
-		matched = match(artist, title, durMs / 1000.0);
-		matchedLabel = playing.getPackageName() + " '" + artist + " - " + title + "' " +
+		sessionPkg = active.getPackageName();
+		if (index != null) {
+			matched = trackFor(index.match(artist, title, durMs / 1000.0, mediaId));
+		} else {
+			matched = match(artist, title, durMs / 1000.0);
+		}
+		matchedLabel = active.getPackageName() + " '" + artist + " - " + title + "' " +
 				(matched != null
-						? String.format(Locale.US, "-> map %.1f BPM (%s - %s)",
-								matched.bpm, matched.artist, matched.title)
+						? String.format(Locale.US, "-> %s %.1f BPM (%s - %s)",
+								matched.entry != null ? "pack" : "map", matched.bpm, matched.artist, matched.title)
 						: "-> no map, live") +
 				(matched != null && matched.ms != null ? " +analysis" : "");
 		Log.i(TAG, matchedLabel);
 	}
+
+	@NonNull
+	private static String keyOf(@NonNull MediaController c) {
+		MediaMetadata md = c.getMetadata();
+		String artist = md != null ? nz(md.getString(MediaMetadata.METADATA_KEY_ARTIST)) : "";
+		String title = md != null ? nz(md.getString(MediaMetadata.METADATA_KEY_TITLE)) : "";
+		long durMs = md != null ? md.getLong(MediaMetadata.METADATA_KEY_DURATION) : 0;
+		return c.getPackageName() + "|" + artist + "|" + title + "|" + durMs;
+	}
+
+	/** v136: a callback on the active session sees pause / seek / track change at once (C.3). */
+	private void watch(@Nullable MediaController c) {
+		if (c == watched || (c != null && watched != null
+				&& c.getSessionToken().equals(watched.getSessionToken()))) {
+			return;
+		}
+		if (watched != null) {
+			watched.unregisterCallback(sessionCallback);
+		}
+		watched = c;
+		if (c != null) {
+			c.registerCallback(sessionCallback, new Handler(Looper.getMainLooper()));
+		}
+	}
+
+	/** A Track for an index row; its pack loads asynchronously (grid + u_ms_* song when ready). */
+	@Nullable
+	private Track trackFor(@Nullable SongIndex.Entry e) {
+		if (e == null) {
+			return null;
+		}
+		Track t = new Track();
+		t.entry = e;
+		t.artist = e.artist;
+		t.title = e.title;
+		t.durationS = e.durationS;
+		t.bpm = e.bpm;
+		t.coverage = 1.0;
+		t.exactKey = true;
+		SongLoader l = SongRuntime.loader(context);
+		if (l != null) {
+			l.request(e, 0);
+		}
+		fillLoaded(t);
+		return t;
+	}
+
+	private void loadIndexIfChanged() {
+		long mod = INDEX.lastModified();
+		if (mod == 0L || mod == indexModified) {
+			return;
+		}
+		indexModified = mod;
+		try {
+			long t0 = System.nanoTime();
+			index = SongIndex.load(INDEX);
+			maps = null;      // the index replaces the legacy map file
+			SongRuntime.log(String.format(Locale.US, "SongInput index %d tracks %.0f ms", index.entries.size(),
+					(System.nanoTime() - t0) / 1e6));
+			sessionKey = null;   // re-match the playing song against the new index
+		} catch (Exception | OutOfMemoryError e) {
+			Log.w(TAG, "cannot load " + INDEX, e);
+		}
+	}
+
+	/** The active media output (C.2 route key), re-read on AudioDeviceCallback and every 5 s. */
+	private void updateRoute() {
+		AudioManager am = context.getSystemService(AudioManager.class);
+		if (am == null) {
+			return;
+		}
+		if (!routeCallbackSet) {
+			routeCallbackSet = true;
+			am.registerAudioDeviceCallback(new AudioDeviceCallback() {
+				@Override
+				public void onAudioDevicesAdded(AudioDeviceInfo[] added) {
+					routeDirty = true;
+				}
+
+				@Override
+				public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
+					routeDirty = true;
+				}
+			}, new Handler(Looper.getMainLooper()));
+		}
+		String r = null;
+		if (Build.VERSION.SDK_INT >= 33) {
+			List<AudioDeviceInfo> devs = am.getAudioDevicesForAttributes(
+					new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build());
+			if (!devs.isEmpty()) {
+				AudioDeviceInfo d = devs.get(0);
+				r = SongClock.routeKey(d.getType(), String.valueOf(d.getProductName()));
+			}
+		}
+		if (r == null) {
+			AudioDeviceInfo best = null;
+			for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+				int ty = d.getType();
+				if (ty == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || ty == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+						|| ty == AudioDeviceInfo.TYPE_WIRED_HEADSET || ty == AudioDeviceInfo.TYPE_USB_HEADSET) {
+					best = d;
+					break;
+				}
+			}
+			r = best != null ? SongClock.routeKey(best.getType(), String.valueOf(best.getProductName()))
+					: "phone:speaker";
+		}
+		if (!r.equals(route)) {
+			SongRuntime.log("SongInput clock route " + route + " -> " + r);
+			route = r;
+		}
+	}
+
+	private boolean routeCallbackSet;
 
 	/** Phone-side matching (scope.md: normalised artist/title, desktop gates). */
 	@Nullable
@@ -785,6 +1131,11 @@ public final class BeatClock {
 			return;
 		}
 		mapsModified = MAPS.lastModified();
+		if (MAPS.length() > MAPS_MAX_BYTES) {
+			Log.w(TAG, "legacy " + MAPS + " is " + MAPS.length() + " B > cap " + MAPS_MAX_BYTES
+					+ ": not parsed (song index missing -> live only)");
+			return;
+		}
 		List<Track> out = new ArrayList<>();
 		try {
 			// One exact-size read (v113): the growing StringBuilder needed a 128 MB char[] for the
@@ -869,17 +1220,6 @@ public final class BeatClock {
 	@NonNull
 	private static String nz(@Nullable String s) {
 		return s == null ? "" : s;
-	}
-
-	private static double readOffsetS() {
-		if (!OFFSET.exists()) {
-			return 0.0;
-		}
-		try (BufferedReader r = new BufferedReader(new FileReader(OFFSET))) {
-			return Double.parseDouble(r.readLine().trim()) / 1000.0;
-		} catch (Exception e) {
-			return 0.0;
-		}
 	}
 
 	// --- debug log: 4 lines/s, for checking the clock numerically ---

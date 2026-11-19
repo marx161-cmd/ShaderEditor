@@ -14,6 +14,7 @@ final class ProgramBindings {
 	static final int TYPE_FLOAT4 = 5;
 	static final int TYPE_MATRIX2 = 6;
 	static final int TYPE_MATRIX3 = 7;
+	static final int TYPE_FLOAT_ARRAY = 8;   // v136: float name[n] (song_cursor, song_sounding, song_chroma)
 
 	static final class UniformValue {
 		final String name;
@@ -89,6 +90,13 @@ final class ProgramBindings {
 		var uniform = getOrCreateUniform(name, TYPE_FLOAT);
 		uniform.count = 1;
 		uniform.floatValue = value;
+	}
+
+	/** float name[count] (glUniform1fv); values is kept by reference, fill it before the frame. */
+	void setFloatArray(@NonNull String name, int count, @NonNull float[] values) {
+		var uniform = getOrCreateUniform(name, TYPE_FLOAT_ARRAY);
+		uniform.count = count;
+		uniform.values = values;
 	}
 
 	void setFloat2(@NonNull String name, @NonNull float[] values) {

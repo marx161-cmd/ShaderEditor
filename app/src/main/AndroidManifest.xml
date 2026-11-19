@@ -67,6 +67,17 @@
 			</intent-filter>
 		</receiver>
 		<receiver
+			android:name=".receiver.SongDebugReceiver"
+			android:exported="true"
+			android:permission="android.permission.WRITE_SECURE_SETTINGS">
+			<intent-filter>
+				<action android:name="com.termux.shadereditor.action.SONG_PROBE"/>
+				<action android:name="com.termux.shadereditor.action.SONG_DEBUG_CLOCK"/>
+				<action android:name="com.termux.shadereditor.action.SONG_SELFCHECK"/>
+				<action android:name="com.termux.shadereditor.action.SONG_CALIBRATE"/>
+			</intent-filter>
+		</receiver>
+		<receiver
 			android:name=".receiver.ControlButtonReceiver"
 			android:exported="false"/>
 		<service

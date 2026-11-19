@@ -789,6 +789,12 @@ public final class SongModel {
 		}
 	}
 
+	/** Field f (0 = texel 0 r, 1 = g, ... 4 = texel 1 r ...) of item i of table T, as uploaded. */
+	public double itemField(int T, int i, int f) {
+		int ipr = (int) dir[T][3], tpi = (int) dir[T][2];
+		return table[(((int) dir[T][0] + i / ipr) * N.tableWidth + (i % ipr) * tpi + f / 4) * 4 + f % 4];
+	}
+
 	/** Items in the (possibly cut) table: the cursor counts only those (overflow keeps the list's head). */
 	private int tableCount(int T) {
 		return (int) dir[T][1];
@@ -806,7 +812,7 @@ public final class SongModel {
 	// ------------------------------------------------------------------------------- curves for "now"
 
 	/** Inflate the frame curves the now-values read (levels, shares, rel_*, beat/bar prob). Loader thread. */
-	public void prepareCurvesNow() throws IOException {
+	public synchronized void prepareCurvesNow() throws IOException {
 		if (curvesNowReady) {
 			return;
 		}
@@ -826,7 +832,7 @@ public final class SongModel {
 		curvesNowReady = true;
 	}
 
-	public void prepareBands() throws IOException {
+	public synchronized void prepareBands() throws IOException {
 		if (aBands == null) {
 			aBands = req("bands_u8");
 		}
@@ -845,7 +851,7 @@ public final class SongModel {
 	 * order; song_jumps is left alone: it is the session's). bands (120) is filled when non-null and
 	 * the bands are prepared. Not thread-safe (scratch state); call from one thread.
 	 */
-	public void eval(double t, double playing, double[] v, double[] bands) {
+	public synchronized void eval(double t, double playing, double[] v, double[] bands) {
 		SongNames n = N;
 		int[] cur = this.cur, snd = this.snd;
 		cursors(t, cur, snd);
@@ -1227,7 +1233,7 @@ public final class SongModel {
 	}
 
 	/** Build song_curves (48 channels, decimated above the cap). Loader thread; one channel of f64 at a time. */
-	public CurveTex buildCurves() throws IOException {
+	public synchronized CurveTex buildCurves() throws IOException {
 		int cap = (int) N.constant("curves_cap_frames");
 		double[] fr = decimationFacts(F, 60.0, cap);
 		CurveTex tex = new CurveTex(N.curveRules.size(), (int) fr[1], fr[0]);

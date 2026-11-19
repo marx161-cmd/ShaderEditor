@@ -264,6 +264,7 @@ public final class SongInputs {
 		private boolean have;
 		private double lastT, lastWall;
 		private boolean lastPlaying;
+		private double lastSpeed = 1.0;
 		private double liveStart;
 		private boolean liveStarted;
 		private double ema;
@@ -287,6 +288,11 @@ public final class SongInputs {
 
 		/** Song identity + seek bookkeeping; returns true when this frame is a jump. */
 		public boolean track(double wall, String songKey, double t, boolean playing) {
+			return track(wall, songKey, t, playing, 1.0);
+		}
+
+		/** As above with the player's speed (the seek test extrapolates with the speed the clock used). */
+		public boolean track(double wall, String songKey, double t, boolean playing, double speed) {
 			boolean jump = false;
 			if (songKey != null) {
 				if (!songKey.equals(key) || !have) {
@@ -295,7 +301,7 @@ public final class SongInputs {
 					liveStart = wall;
 					emaSet = false;
 				} else {
-					double expect = lastT + (wall - lastWall) * (lastPlaying ? 1.0 : 0.0);
+					double expect = lastT + (wall - lastWall) * (lastPlaying ? lastSpeed : 0.0);
 					if (Math.abs(t - expect) > N.constant("jump_threshold_s")) {
 						jump = true;
 					}
@@ -305,6 +311,7 @@ public final class SongInputs {
 				lastT = t;
 				lastWall = wall;
 				lastPlaying = playing;
+				lastSpeed = speed;
 			} else {
 				have = false;
 			}
@@ -334,7 +341,12 @@ public final class SongInputs {
 		 */
 		public Frame frame(double wall, String songKey, double t, boolean playing, SongModel ready,
 				LiveInputs liveIn, boolean wantBands) {
-			track(wall, songKey, t, playing);
+			return frame(wall, songKey, t, playing, 1.0, ready, liveIn, wantBands);
+		}
+
+		public Frame frame(double wall, String songKey, double t, boolean playing, double speed, SongModel ready,
+				LiveInputs liveIn, boolean wantBands) {
+			track(wall, songKey, t, playing, speed);
 			Frame f = frame;
 			if (ready != null) {
 				ready.eval(t, playing ? 1.0 : 0.0, f.values, wantBands ? f.bands : null);

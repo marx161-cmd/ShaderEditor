@@ -301,6 +301,30 @@ final class GlDevice {
 		texture.setSize(width, height);
 	}
 
+	// v136 song inputs (SONG_INPUT_SPEC.md D.3): storage allocated ONCE at its cap size, nearest + clamp,
+	// filled later by sub-rectangles (song_table RGBA32F, song_curves R16F, song_spectrum R8, ...).
+	void allocTexture2D(@NonNull GlTexture2D texture, int internalFormat, int width, int height, int format,
+			int type) {
+		bindTexture(0, texture);
+		setNearestClamp();
+		GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, internalFormat, width, height, 0, format, type, null);
+		texture.setSize(width, height);
+	}
+
+	void subImage2D(@NonNull GlTexture2D texture, int x, int y, int width, int height, int format, int type,
+			@NonNull java.nio.Buffer data) {
+		bindTexture(0, texture);
+		GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1);
+		GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, x, y, width, height, format, type, data);
+		GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4);
+	}
+
+	int maxTextureSize() {
+		int[] v = new int[1];
+		GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_SIZE, v, 0);
+		return v[0];
+	}
+
 	// Re-fills an R32F texture in place (glTexSubImage2D) when its size is
 	// unchanged, allocating via uploadFloatTexture2D otherwise. Used for the
 	// 60 Hz band textures so no storage is re-created per frame.
@@ -822,6 +846,11 @@ final class GlDevice {
 				case ProgramBindings.TYPE_FLOAT4:
 					if (uniform.values != null) {
 						uniform4fv(location, uniform.count, uniform.values);
+					}
+					break;
+				case ProgramBindings.TYPE_FLOAT_ARRAY:
+					if (uniform.values != null && location > -1 && uniform.count > 0) {
+						GLES20.glUniform1fv(location, uniform.count, uniform.values, 0);
 					}
 					break;
 				case ProgramBindings.TYPE_MATRIX2:

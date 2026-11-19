@@ -32,6 +32,55 @@ public final class MiniJson {
 	}
 
 	@SuppressWarnings("unchecked")
+	/** Compact JSON text of a parsed tree (maps, lists, strings, numbers, booleans, null). */
+	public static String write(Object o) {
+		StringBuilder b = new StringBuilder();
+		write(o, b);
+		return b.toString();
+	}
+
+	private static void write(Object o, StringBuilder b) {
+		if (o instanceof Map) {
+			b.append('{');
+			boolean first = true;
+			for (Map.Entry<?, ?> e : ((Map<?, ?>) o).entrySet()) {
+				if (!first) {
+					b.append(',');
+				}
+				first = false;
+				write(String.valueOf(e.getKey()), b);
+				b.append(':');
+				write(e.getValue(), b);
+			}
+			b.append('}');
+		} else if (o instanceof List) {
+			b.append('[');
+			boolean first = true;
+			for (Object x : (List<?>) o) {
+				if (!first) {
+					b.append(',');
+				}
+				first = false;
+				write(x, b);
+			}
+			b.append(']');
+		} else if (o instanceof String) {
+			b.append('"');
+			for (char c : ((String) o).toCharArray()) {
+				if (c == '"' || c == '\\') {
+					b.append('\\').append(c);
+				} else if (c < 0x20) {
+					b.append(String.format("\\u%04x", (int) c));
+				} else {
+					b.append(c);
+				}
+			}
+			b.append('"');
+		} else {
+			b.append(o);      // numbers (Double.toString round-trips), booleans, null
+		}
+	}
+
 	public static Map<String, Object> obj(Object o) {
 		return (Map<String, Object>) o;
 	}
