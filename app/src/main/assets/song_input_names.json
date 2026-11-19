@@ -1,0 +1,8382 @@
+{
+ "version": 1,
+ "spec": "SONG_INPUT_SPEC.md version 2 (2026-11-19) + its CLARIFICATIONS section (2026-11-19)",
+ "names_sha256": "7704498f78d485fb343ee9a24fbdacdd19226d387d498842e6efe9166bf3a387",
+ "names_sha256_rule": "sha256 over UTF-8 lines 'uniform <name> <type> <array>' (uniforms in file order), 'texture <name>' (textures in file order), 'define <NAME> <value>' (defines in file order), each line ending in '\\n'. Both implementations compute it from their copy and log at start: 'SongInput names v<version> <first 16 hex chars>'.",
+ "append_only": "a name present in an earlier version must stay, with the same type and array size",
+ "constants": {
+  "absent_T": 10000.0,
+  "absent_M": 0.0,
+  "absent_C": -1.0,
+  "known": {
+   "absent": 0,
+   "live": 1,
+   "pack": 2
+  },
+  "level_floor_lufs": -40.0,
+  "level_rule": "level(L) = clamp((L + 40) / 40, 0, 1)",
+  "lufs_floor_share": -95.0,
+  "drop_strength_divisor_lu": 12.0,
+  "tension_divisor": 4.0,
+  "jump_threshold_s": 0.3,
+  "extrapolation_cap_s": 1.0,
+  "curves_cap_frames": 72000,
+  "spectrum_cap_frames": 72000,
+  "curves200_cap_frames": 120000,
+  "spectrum200_cap_frames": 120000,
+  "table_width": 2048,
+  "table_cap_rows": 160,
+  "live_capacity": {
+   "kick": 64,
+   "beat": 32,
+   "bar": 16,
+   "section": 16
+  },
+  "live_beat_window": "beats k = max(0, floor(count) - 15) .. floor(count) + 16 (16 at or before now, 16 after)",
+  "live_beat_rewrite_threshold_s": 0.01,
+  "smoothed_tempo_window_intervals": 9,
+  "conf_gate": 0.15,
+  "slow_level_ema_tau_s": 3.0,
+  "drop_jump_match_s": 0.01,
+  "curve_rate": 60,
+  "act_rate": 50,
+  "rate200": 200
+ },
+ "algorithms": {
+  "precision": "all CPU math in float64 from the pack's native arrays (f16/f32 widened exactly); uniforms are uploaded as float32; tables as float32; curves as f16 (f64 -> f32 -> f16, round to nearest even)",
+  "bi": "beat index at time t, b = beats (n >= 2): t <= b[0]: (t - b[0]) / max(b[1]-b[0], 1e-3); i = searchsorted(b, t, right) - 1; i >= n-1: (n-1) + (t - b[n-1]) / max(b[n-1]-b[n-2], 1e-3); else i + (t - b[i]) / max(b[i+1]-b[i], 1e-6)  (= song_features.py beat_index_at)",
+  "bt": "inverse of bi: x <= 0: b[0] + x * max(b[1]-b[0], 1e-3); x >= n-1: b[n-1] + (x-(n-1)) * max(b[n-1]-b[n-2], 1e-3); else i = floor(x): b[i] + (x-i) * (b[i+1]-b[i])",
+  "beat_length": "the denominator of the bi piece used at t (same max() guards)",
+  "current_beat": "j = floor(bi(t)); per-beat values exist only for 0 <= j <= n_beats-1, else absent",
+  "smoothed_tempo": "J = clamp(floor(bi(t)), 0, n-2); lo = J-4, hi = J+4; if lo < 0: lo = 0, hi = min(8, n-2); if hi > n-2: hi = n-2, lo = max(0, hi-8); tempo = 60 / median(diff(beats)[lo..hi]) (median of an even count = mean of the two middle values)",
+  "interp": "frame curve a at rate r (60 or 50): absent if t < 0 or t > duration_s or len(a) == 0; x = t * r; if x >= len-1: a[len-1]; else k = floor(x): a[k] + (x - k) * (a[k+1] - a[k])",
+  "level": "level of a LUFS value: clamp((L + 40) / 40, 0, 1), applied AFTER interpolating the LUFS curve",
+  "share": "per frame: L_s = stemloud60_<s>_momentary (f16 widened); L_s < -95 or non-finite -> -95; p_s = 10^(L_s/10); share_s = p_s / (p_drums + p_bass + p_guitar + p_piano + p_vocals + p_other) (sum in that order). song_<s>_share = interp(share_s curve, 60/s, t)",
+  "section_share": "frames k = ceil(start_s*60) .. ceil(end_s*60)-1, clipped to [0, F-1]; mean = (plain float64 sum in index order) / count; 0 if no frame",
+  "bar": "cb = searchsorted(downbeats, t, right) - 1. cb = -1: song_bar -1, _in = downbeats[0]-t, _in_beats = bar_db_idx[0]-bi, every other bar value absent. Real bar (cb >= 0 and t < end_t of bar cb): start = downbeats[cb], first = bar_db_idx[cb], len = grid_bar_len[cb], end_beat = first+len, end_t = bt(end_beat). Past the last bar's end_t: virtual bars: E = end_beat of the last bar, u = meta beats_per_bar, v = floor((bi - E)/u), song_bar = n_bars + v, first = E + v*u, len = u, start = bt(first), end_t = bt(first + u); regular/complete/strength/tension/novelty/low absent (0)",
+  "cursor": "song_cursor[T] = searchsorted(time_field of table T in the pack's native precision, t, side=right) = number of items with time <= t",
+  "sounding": "P = running max of t_off over the note list in file order; song_sounding[n] = searchsorted(P, t, side=right) (first index with P > t); always <= cursor",
+  "notes_now": "sounding notes = i in [sounding, cursor) with t_off > t; pitch = pitch of the max strength (ties: lowest index); notes = their count",
+  "latest_next": "latest item = cursor-1 (absent if < 0), next item = cursor (absent if = count)",
+  "current_segment": "sections / chords: s = cursor-1; current only if s >= 0 and t < end of s; else no current one (C -1, T 1e4, M 0); the NEXT one is always cursor (if it exists)",
+  "on_phase": "builds / silences: b = cursor-1; on = 1 if b >= 0 and t < until[b]; phase = (t - t_b) / (until_b - t_b) while on, else 0; since = t - t_b (also after it ended); in = t_{b+1} - t",
+  "decimation": "when frames > cap: m = ceil(frames / cap); decimated frame j = mean of source frames j*m .. min((j+1)*m, frames)-1 (float64), count = ceil(frames / m), rate = base / m; u8 spectra: floor(mean + 0.5). Now-values and cursors always use the full arrays",
+  "resample50to60": "60/s frame k (k = 0..F-1) of a 50/s array a: x = k * 50.0 / 60.0, linear as in 'interp' (clamped to the last sample)",
+  "table_rows": "tables are packed in T order 0..18, each starting on a fresh row: start_row(0) = 1, start_row(T+1) = start_row(T) + ceil(count(T) / items_per_row(T)) (an empty table uses no row; its start_row is the next free row). Unused texels are 0. If more than 160 rows are needed: repeatedly cut the note table (5..9) with the most items (ties: lowest T) to (its rows - 1) * items_per_row items until it fits; log it",
+  "live_table": "directory start rows: T0 1, T10 2, T11 3, T12 4, every other table 5 (count 0), all with their normal texels_per_item / items_per_row. T0: latest <= 64 live kick hits, ascending: (t, count at the hit or -1 if no clock, strength, 0). T10 (clock running): beats k in live_beat_window: texel0 (t_k, conf, bpm, 0), texel1 0, texel2 (-1, -1, floor(k/4), k mod 4), texels 3-5 0; t_k = song_time + (k - count) * 60/bpm at the rewrite. T11: the k of that window with k mod 4 == 0: (t_k, k, 4, 0), (0,0,0,0), (0, t_{k+4}, k+4, -1). T12: latest <= 16 live section changes: (t_change, 1e4, count at the change or -1, 1e4), (-1,-1,-1,-1), zeros. Item indices are positions in the live table, not beat numbers"
+ },
+ "key_names": [
+  "C",
+  "C#",
+  "D",
+  "Eb",
+  "E",
+  "F",
+  "F#",
+  "G",
+  "Ab",
+  "A",
+  "Bb",
+  "B"
+ ],
+ "key_quality": {
+  "major": 0,
+  "minor": 1
+ },
+ "why_codes": [
+  "bass",
+  "thinned",
+  "drums",
+  "build"
+ ],
+ "stems_order": [
+  "drums",
+  "bass",
+  "guitar",
+  "piano",
+  "vocals",
+  "other"
+ ],
+ "note_tables_order": [
+  "bass",
+  "guitar",
+  "piano",
+  "vocals",
+  "other"
+ ],
+ "uniforms": [
+  {
+   "name": "song_cached",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1",
+   "range": "0|1",
+   "pack_keys": [],
+   "pack": "1 when a VERIFIED pack (A.5) and every declared song texture are ready and the position is anchored (C.2)",
+   "live": "0"
+  },
+  {
+   "name": "song_playing",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1",
+   "range": "0|1",
+   "pack_keys": [],
+   "pack": "1 playing, 0 paused",
+   "live": "1 while the beat clock runs, else 0"
+  },
+  {
+   "name": "song_jumps",
+   "type": "float",
+   "array": 0,
+   "class": "counter",
+   "absent": null,
+   "highp_required": false,
+   "unit": "count",
+   "range": ">= 0",
+   "pack_keys": [],
+   "pack": "starts at 0 when the process starts; +1 on every song change (incl. the first song) and every seek (C.3: |t_new - (t_old + dwall*speed*playing)| > 0.3 s)",
+   "live": "+1 on song change"
+  },
+  {
+   "name": "song_time",
+   "type": "float",
+   "array": 0,
+   "class": "value",
+   "absent": null,
+   "highp_required": true,
+   "unit": "s",
+   "range": "any",
+   "pack_keys": [],
+   "pack": "heard time t (C.1)",
+   "live": "seconds since the live session started (resets on song change)"
+  },
+  {
+   "name": "song_duration",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [
+    "meta_json.duration_s"
+   ],
+   "pack": "meta duration_s",
+   "live": "absent"
+  },
+  {
+   "name": "song_phase",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "clamp(t / duration_s, 0, 1)",
+   "live": "absent"
+  },
+  {
+   "name": "song_tempo",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "BPM",
+   "range": ">= 0",
+   "pack_keys": [
+    "beats"
+   ],
+   "pack": "SMOOTHED: 60 / median(beat intervals [lo..hi]) with the 9-interval window around the current interval (algorithms.smoothed_tempo)",
+   "live": "beat clock bpm (0 when the clock is not running)"
+  },
+  {
+   "name": "song_tempo_usual",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "BPM",
+   "range": ">= 0",
+   "pack_keys": [
+    "meta_json.bpm"
+   ],
+   "pack": "meta bpm",
+   "live": "beat clock bpm (0 when not running)"
+  },
+  {
+   "name": "song_beat",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": true,
+   "unit": "beats",
+   "range": "any (negative before the first beat)",
+   "pack_keys": [
+    "beats"
+   ],
+   "pack": "bi(t) (algorithms.bi), never wraps",
+   "live": "beat clock count unwrapped on the CPU (-1 when not running)"
+  },
+  {
+   "name": "song_beat_phase",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "bi - floor(bi)",
+   "live": "count - floor(count) (0 when not running)"
+  },
+  {
+   "name": "song_beat_length",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [
+    "beats"
+   ],
+   "pack": "length of the bi piece containing t (algorithms.beat_length)",
+   "live": "60 / bpm (1e4 when not running)"
+  },
+  {
+   "name": "song_beat_strength",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "grid_beat_strength"
+   ],
+   "pack": "grid_beat_strength[j], j = floor(bi), absent unless 0 <= j < n_beats",
+   "live": "beat clock conf (0 when not running)"
+  },
+  {
+   "name": "song_beat_prob",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "grid_beat_prob"
+   ],
+   "pack": "interp(grid_beat_prob, 50/s, t)",
+   "live": "absent"
+  },
+  {
+   "name": "song_drums_presence",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "grid_drum_presence"
+   ],
+   "pack": "grid_drum_presence[j]",
+   "live": "absent"
+  },
+  {
+   "name": "song_beat_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|1|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "1 if the clock runs and conf > CONF_GATE (0.15), else 0"
+  },
+  {
+   "name": "song_bar",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": true,
+   "unit": "index",
+   "range": ">= -1",
+   "pack_keys": [
+    "downbeats",
+    "bar_db_idx",
+    "grid_bar_len"
+   ],
+   "pack": "bar index containing t (algorithms.bar); -1 before the first downbeat; after the last bar's end virtual bars of meter_usual beats continue the count",
+   "live": "floor(count / 4)"
+  },
+  {
+   "name": "song_bar_phase",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "(t - bar start) / (bar end - bar start)  (time based)",
+   "live": "(count mod 4) / 4"
+  },
+  {
+   "name": "song_bar_length",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "bar end - bar start",
+   "live": "4 * 60 / bpm"
+  },
+  {
+   "name": "song_bar_length_beats",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "beats",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "grid_bar_len of this bar (virtual bars: meter_usual)",
+   "live": "4"
+  },
+  {
+   "name": "song_bar_since",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "t - bar start",
+   "live": "(count mod 4) * 60 / bpm"
+  },
+  {
+   "name": "song_bar_since_beats",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "beats",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "bi - bar first beat",
+   "live": "count mod 4"
+  },
+  {
+   "name": "song_bar_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "next downbeat - t (before the first downbeat: downbeats[0] - t)",
+   "live": "(4 - count mod 4) * 60 / bpm"
+  },
+  {
+   "name": "song_bar_in_beats",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "beats",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "next bar first beat - bi",
+   "live": "4 - count mod 4"
+  },
+  {
+   "name": "song_bar_regular",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0/1",
+   "range": "0|1",
+   "pack_keys": [
+    "bar_lock"
+   ],
+   "pack": "bar_lock of this bar (virtual bars: absent)",
+   "live": "absent"
+  },
+  {
+   "name": "song_bar_complete",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0/1",
+   "range": "0|1",
+   "pack_keys": [
+    "grid_bar_complete"
+   ],
+   "pack": "grid_bar_complete of this bar",
+   "live": "absent"
+  },
+  {
+   "name": "song_bar_strength",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "grid_downbeat_strength"
+   ],
+   "pack": "grid_downbeat_strength of this bar",
+   "live": "absent"
+  },
+  {
+   "name": "song_bar_prob",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "grid_downbeat_prob"
+   ],
+   "pack": "interp(grid_downbeat_prob, 50/s, t)",
+   "live": "absent"
+  },
+  {
+   "name": "song_bar_tension",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "struct_bar_tension"
+   ],
+   "pack": "struct_bar_tension / 4 of this bar",
+   "live": "absent"
+  },
+  {
+   "name": "song_bar_novelty",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "struct_novelty_bars"
+   ],
+   "pack": "struct_novelty_bars of this bar",
+   "live": "absent"
+  },
+  {
+   "name": "song_bar_low",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "struct_bar_low_db"
+   ],
+   "pack": "level(struct_bar_low_db) of this bar",
+   "live": "absent"
+  },
+  {
+   "name": "song_bar_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|1|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "1 if the beat clock runs, else 0"
+  },
+  {
+   "name": "song_meter",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "beats per bar",
+   "range": ">= -1",
+   "pack_keys": [
+    "meta_json.meter.segments"
+   ],
+   "pack": "beats_per_bar of the last meter segment with t_start <= t; -1 before the first segment",
+   "live": "absent"
+  },
+  {
+   "name": "song_meter_usual",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "beats per bar",
+   "range": ">= -1",
+   "pack_keys": [
+    "meta_json.beats_per_bar"
+   ],
+   "pack": "meta beats_per_bar",
+   "live": "absent"
+  },
+  {
+   "name": "song_meter_next",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "beats per bar",
+   "range": ">= -1",
+   "pack_keys": [
+    "meta_json.meter.segments"
+   ],
+   "pack": "beats_per_bar of the next meter segment (-1 if none)",
+   "live": "absent"
+  },
+  {
+   "name": "song_meter_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [
+    "meta_json.meter.segments"
+   ],
+   "pack": "next meter segment t_start - t",
+   "live": "absent"
+  },
+  {
+   "name": "song_meter_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "0"
+  },
+  {
+   "name": "song_section",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": true,
+   "unit": "index",
+   "range": ">= -1",
+   "pack_keys": [
+    "meta_json.sections"
+   ],
+   "pack": "index of the section with start_s <= t < end_s (-1 if none)",
+   "live": "live change counter (= u_ms_change)"
+  },
+  {
+   "name": "song_section_repeat",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "label",
+   "range": ">= -1",
+   "pack_keys": [
+    "meta_json.sections[].repeat_id"
+   ],
+   "pack": "repeat_id of the current section",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_first",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "index",
+   "range": ">= -1",
+   "pack_keys": [],
+   "pack": "smallest section index with the same repeat_id",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_occurrence",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "count",
+   "range": ">= -1",
+   "pack_keys": [
+    "meta_json.sections[].occurrence"
+   ],
+   "pack": "occurrence of the current section",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_since",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "t - start_s",
+   "live": "u_ms_change_age (pass-through of the live input)"
+  },
+  {
+   "name": "song_section_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "next section start_s - t",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_length",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "end_s - start_s",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_in_beats",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "beats",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "next section start_beat - bi",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_phase",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "(t - start_s) / (end_s - start_s)",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_energy",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "meta_json.sections[].score"
+   ],
+   "pack": "sections[cur].score.energy",
+   "live": "live section mean energy (= u_ms_sec_a/b)"
+  },
+  {
+   "name": "song_section_weight",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "meta_json.sections[].score"
+   ],
+   "pack": "sections[cur].score.weight",
+   "live": "live section mean weight (= u_ms_sec_a/b)"
+  },
+  {
+   "name": "song_section_density",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "meta_json.sections[].score"
+   ],
+   "pack": "sections[cur].score.density",
+   "live": "live section mean density (= u_ms_sec_a/b)"
+  },
+  {
+   "name": "song_section_brightness",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "meta_json.sections[].score"
+   ],
+   "pack": "sections[cur].score.brightness",
+   "live": "live section mean brightness (= u_ms_sec_a/b)"
+  },
+  {
+   "name": "song_section_pulse",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "meta_json.sections[].score"
+   ],
+   "pack": "sections[cur].score.pulse",
+   "live": "live section mean pulse (= u_ms_sec_a/b)"
+  },
+  {
+   "name": "song_section_voice",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "meta_json.sections[].score"
+   ],
+   "pack": "sections[cur].score.voice",
+   "live": "live section mean voice (= u_ms_sec_a/b)"
+  },
+  {
+   "name": "song_section_tension",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "meta_json.sections[].score"
+   ],
+   "pack": "sections[cur].score.tension",
+   "live": "0 (tension is 0 live)"
+  },
+  {
+   "name": "song_section_impact",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "meta_json.sections[].score"
+   ],
+   "pack": "sections[cur].score.impact",
+   "live": "live section mean impact (= u_ms_sec_a/b)"
+  },
+  {
+   "name": "song_section_next_energy",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "meta_json.sections[].score"
+   ],
+   "pack": "sections[cur+1].score.energy",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_next_weight",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "meta_json.sections[].score"
+   ],
+   "pack": "sections[cur+1].score.weight",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_next_density",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "meta_json.sections[].score"
+   ],
+   "pack": "sections[cur+1].score.density",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_next_brightness",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "meta_json.sections[].score"
+   ],
+   "pack": "sections[cur+1].score.brightness",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_next_pulse",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "meta_json.sections[].score"
+   ],
+   "pack": "sections[cur+1].score.pulse",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_next_voice",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "meta_json.sections[].score"
+   ],
+   "pack": "sections[cur+1].score.voice",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_next_tension",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "meta_json.sections[].score"
+   ],
+   "pack": "sections[cur+1].score.tension",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_next_impact",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "meta_json.sections[].score"
+   ],
+   "pack": "sections[cur+1].score.impact",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_next_repeat",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "label",
+   "range": ">= -1",
+   "pack_keys": [],
+   "pack": "repeat_id of the next section",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_next_first",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "index",
+   "range": ">= -1",
+   "pack_keys": [],
+   "pack": "first index of the next section's repeat_id",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_drums_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "mean of the per-frame drums share over the section's frames (algorithms.section_share)",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_bass_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "mean of the per-frame bass share over the section's frames (algorithms.section_share)",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_guitar_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "mean of the per-frame guitar share over the section's frames (algorithms.section_share)",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_piano_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "mean of the per-frame piano share over the section's frames (algorithms.section_share)",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_vocals_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "mean of the per-frame vocals share over the section's frames (algorithms.section_share)",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_other_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "mean of the per-frame other share over the section's frames (algorithms.section_share)",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_next_drums_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "same, next section",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_next_bass_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "same, next section",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_next_guitar_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "same, next section",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_next_piano_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "same, next section",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_next_vocals_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "same, next section",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_next_other_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "same, next section",
+   "live": "absent"
+  },
+  {
+   "name": "song_section_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|1|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "1"
+  },
+  {
+   "name": "song_chord_root",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "pitch class",
+   "range": "-1..11",
+   "pack_keys": [
+    "harm_chord_seg_t",
+    "harm_chord_seg_root"
+   ],
+   "pack": "harm_chord_seg_root of the chord segment containing t (-1 = no chord N, or no segment)",
+   "live": "absent"
+  },
+  {
+   "name": "song_chord_quality",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "0 maj / 1 min",
+   "range": "-1..1",
+   "pack_keys": [
+    "harm_chord_seg_qual"
+   ],
+   "pack": "harm_chord_seg_qual of that segment",
+   "live": "absent"
+  },
+  {
+   "name": "song_chord_fit",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "harm_chord_fit"
+   ],
+   "pack": "harm_chord_fit[j] (current beat)",
+   "live": "absent"
+  },
+  {
+   "name": "song_chord_since",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "t - segment start",
+   "live": "absent"
+  },
+  {
+   "name": "song_chord_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "next segment start - t",
+   "live": "absent"
+  },
+  {
+   "name": "song_chord_next_root",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "pitch class",
+   "range": "-1..11",
+   "pack_keys": [],
+   "pack": "root of the next segment (-1 also when there is none)",
+   "live": "absent"
+  },
+  {
+   "name": "song_chord_next_quality",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "0 maj / 1 min",
+   "range": "-1..1",
+   "pack_keys": [],
+   "pack": "quality of the next segment",
+   "live": "absent"
+  },
+  {
+   "name": "song_chord_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "0"
+  },
+  {
+   "name": "song_key_root",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "pitch class",
+   "range": "-1..11",
+   "pack_keys": [
+    "meta_json.key"
+   ],
+   "pack": "meta key, e.g. 'E minor' -> 4 (key_names)",
+   "live": "absent"
+  },
+  {
+   "name": "song_key_quality",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "0 maj / 1 min",
+   "range": "-1..1",
+   "pack_keys": [],
+   "pack": "'major' -> 0, 'minor' -> 1",
+   "live": "absent"
+  },
+  {
+   "name": "song_key_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "0"
+  },
+  {
+   "name": "song_chroma",
+   "type": "float",
+   "array": 12,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "chroma_beats"
+   ],
+   "pack": "chroma_beats[:, j], index = pitch class (C = 0); zeros if no current beat",
+   "live": "0"
+  },
+  {
+   "name": "song_drop_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [
+    "meta_json.events(drop, entry)"
+   ],
+   "pack": "next drop/entry t - t",
+   "live": "absent"
+  },
+  {
+   "name": "song_drop_since",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "t - latest drop/entry t",
+   "live": "absent"
+  },
+  {
+   "name": "song_drop_strength",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "clamp(strength_lu / 12, 0, 1) of the LATEST one",
+   "live": "absent"
+  },
+  {
+   "name": "song_drop_kind",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "0 drop / 1 entry",
+   "range": "-1..1",
+   "pack_keys": [],
+   "pack": "kind of the LATEST one",
+   "live": "absent"
+  },
+  {
+   "name": "song_drop_next_strength",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "clamp(strength_lu / 12, 0, 1) of the NEXT one",
+   "live": "absent"
+  },
+  {
+   "name": "song_drop_next_kind",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "0 drop / 1 entry",
+   "range": "-1..1",
+   "pack_keys": [],
+   "pack": "kind of the NEXT one",
+   "live": "absent"
+  },
+  {
+   "name": "song_build_on",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0/1",
+   "range": "0|1",
+   "pack_keys": [
+    "meta_json.events(build)"
+   ],
+   "pack": "1 while latest build start <= t < its until",
+   "live": "absent"
+  },
+  {
+   "name": "song_build_phase",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "(t - start)/(until - start) while on, else 0",
+   "live": "absent"
+  },
+  {
+   "name": "song_build_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "next build start - t",
+   "live": "absent"
+  },
+  {
+   "name": "song_build_since",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "t - latest build start (also after it ended)",
+   "live": "absent"
+  },
+  {
+   "name": "song_silence_on",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0/1",
+   "range": "0|1",
+   "pack_keys": [
+    "meta_json.events(silence)"
+   ],
+   "pack": "as build, meta events silence",
+   "live": "absent"
+  },
+  {
+   "name": "song_silence_phase",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "as build",
+   "live": "absent"
+  },
+  {
+   "name": "song_silence_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "as build",
+   "live": "absent"
+  },
+  {
+   "name": "song_silence_since",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "as build",
+   "live": "absent"
+  },
+  {
+   "name": "song_drop_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "0"
+  },
+  {
+   "name": "song_build_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "0"
+  },
+  {
+   "name": "song_silence_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "0"
+  },
+  {
+   "name": "song_kick_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [
+    "drum_kick"
+   ],
+   "pack": "next hit t - t (cursor item)",
+   "live": "1e4 (decision 1: no upcoming hits live)"
+  },
+  {
+   "name": "song_kick_in_beats",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "beats",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "bi(next hit t) - bi(t)",
+   "live": "1e4"
+  },
+  {
+   "name": "song_kick_since",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "t - latest hit t (cursor - 1)",
+   "live": "t - latest live kick hit (1e4 if none)"
+  },
+  {
+   "name": "song_kick_since_beats",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "beats",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "bi(t) - bi(latest hit t)",
+   "live": "count - count at the latest live kick (1e4 if none or no clock at that hit)"
+  },
+  {
+   "name": "song_kick_strength",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "activation (column 1) of the latest hit",
+   "live": "strength of the latest live kick (0 if none)"
+  },
+  {
+   "name": "song_kick_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|1|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "1"
+  },
+  {
+   "name": "song_snare_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [
+    "drum_snare"
+   ],
+   "pack": "next hit t - t (cursor item)",
+   "live": "1e4 (decision 1: no upcoming hits live)"
+  },
+  {
+   "name": "song_snare_in_beats",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "beats",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "bi(next hit t) - bi(t)",
+   "live": "1e4"
+  },
+  {
+   "name": "song_snare_since",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "t - latest hit t (cursor - 1)",
+   "live": "absent"
+  },
+  {
+   "name": "song_snare_since_beats",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "beats",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "bi(t) - bi(latest hit t)",
+   "live": "absent"
+  },
+  {
+   "name": "song_snare_strength",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "activation (column 1) of the latest hit",
+   "live": "absent"
+  },
+  {
+   "name": "song_snare_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|1|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "0"
+  },
+  {
+   "name": "song_tom_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [
+    "drum_toms"
+   ],
+   "pack": "next hit t - t (cursor item)",
+   "live": "1e4 (decision 1: no upcoming hits live)"
+  },
+  {
+   "name": "song_tom_in_beats",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "beats",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "bi(next hit t) - bi(t)",
+   "live": "1e4"
+  },
+  {
+   "name": "song_tom_since",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "t - latest hit t (cursor - 1)",
+   "live": "absent"
+  },
+  {
+   "name": "song_tom_since_beats",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "beats",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "bi(t) - bi(latest hit t)",
+   "live": "absent"
+  },
+  {
+   "name": "song_tom_strength",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "activation (column 1) of the latest hit",
+   "live": "absent"
+  },
+  {
+   "name": "song_tom_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|1|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "0"
+  },
+  {
+   "name": "song_hat_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [
+    "drum_hh"
+   ],
+   "pack": "next hit t - t (cursor item)",
+   "live": "1e4 (decision 1: no upcoming hits live)"
+  },
+  {
+   "name": "song_hat_in_beats",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "beats",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "bi(next hit t) - bi(t)",
+   "live": "1e4"
+  },
+  {
+   "name": "song_hat_since",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "t - latest hit t (cursor - 1)",
+   "live": "absent"
+  },
+  {
+   "name": "song_hat_since_beats",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "beats",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "bi(t) - bi(latest hit t)",
+   "live": "absent"
+  },
+  {
+   "name": "song_hat_strength",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "activation (column 1) of the latest hit",
+   "live": "absent"
+  },
+  {
+   "name": "song_hat_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|1|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "0"
+  },
+  {
+   "name": "song_cymbal_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [
+    "drum_cymbals"
+   ],
+   "pack": "next hit t - t (cursor item)",
+   "live": "1e4 (decision 1: no upcoming hits live)"
+  },
+  {
+   "name": "song_cymbal_in_beats",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "beats",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "bi(next hit t) - bi(t)",
+   "live": "1e4"
+  },
+  {
+   "name": "song_cymbal_since",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "t - latest hit t (cursor - 1)",
+   "live": "absent"
+  },
+  {
+   "name": "song_cymbal_since_beats",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "beats",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "bi(t) - bi(latest hit t)",
+   "live": "absent"
+  },
+  {
+   "name": "song_cymbal_strength",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "activation (column 1) of the latest hit",
+   "live": "absent"
+  },
+  {
+   "name": "song_cymbal_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|1|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "0"
+  },
+  {
+   "name": "song_drums_level",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_drums_momentary"
+   ],
+   "pack": "level(interp(stemloud60_drums_momentary, 60/s, t))",
+   "live": "absent (decision 3)"
+  },
+  {
+   "name": "song_drums_level_fast",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_drums_punch_db"
+   ],
+   "pack": "level(interp(stemloud60_drums_punch_db))",
+   "live": "absent"
+  },
+  {
+   "name": "song_drums_level_slow",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_drums_shortterm"
+   ],
+   "pack": "level(interp(stemloud60_drums_shortterm))",
+   "live": "absent"
+  },
+  {
+   "name": "song_drums_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "interp(per-frame share curve, 60/s, t) (algorithms.share)",
+   "live": "absent"
+  },
+  {
+   "name": "song_drums_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "0"
+  },
+  {
+   "name": "song_bass_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [
+    "notes_bass"
+   ],
+   "pack": "next note start - t",
+   "live": "absent"
+  },
+  {
+   "name": "song_bass_since",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "t - latest note start",
+   "live": "absent"
+  },
+  {
+   "name": "song_bass_strength",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "strength (column 3) of the latest started note",
+   "live": "absent"
+  },
+  {
+   "name": "song_bass_pitch",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "MIDI",
+   "range": "-1..127",
+   "pack_keys": [],
+   "pack": "pitch of the strongest note sounding at t (t_on <= t < t_off; tie -> lowest index); -1 = silent",
+   "live": "absent"
+  },
+  {
+   "name": "song_bass_notes",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "count",
+   "range": ">= 0",
+   "pack_keys": [],
+   "pack": "number of notes sounding at t",
+   "live": "absent"
+  },
+  {
+   "name": "song_bass_level",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_bass_momentary"
+   ],
+   "pack": "level(interp(stemloud60_bass_momentary, 60/s, t))",
+   "live": "absent (decision 3)"
+  },
+  {
+   "name": "song_bass_level_fast",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_bass_punch_db"
+   ],
+   "pack": "level(interp(stemloud60_bass_punch_db))",
+   "live": "absent"
+  },
+  {
+   "name": "song_bass_level_slow",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_bass_shortterm"
+   ],
+   "pack": "level(interp(stemloud60_bass_shortterm))",
+   "live": "absent"
+  },
+  {
+   "name": "song_bass_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "interp(per-frame share curve, 60/s, t) (algorithms.share)",
+   "live": "absent"
+  },
+  {
+   "name": "song_bass_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "0"
+  },
+  {
+   "name": "song_guitar_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [
+    "notes_guitar"
+   ],
+   "pack": "next note start - t",
+   "live": "absent"
+  },
+  {
+   "name": "song_guitar_since",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "t - latest note start",
+   "live": "absent"
+  },
+  {
+   "name": "song_guitar_strength",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "strength (column 3) of the latest started note",
+   "live": "absent"
+  },
+  {
+   "name": "song_guitar_pitch",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "MIDI",
+   "range": "-1..127",
+   "pack_keys": [],
+   "pack": "pitch of the strongest note sounding at t (t_on <= t < t_off; tie -> lowest index); -1 = silent",
+   "live": "absent"
+  },
+  {
+   "name": "song_guitar_notes",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "count",
+   "range": ">= 0",
+   "pack_keys": [],
+   "pack": "number of notes sounding at t",
+   "live": "absent"
+  },
+  {
+   "name": "song_guitar_level",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_guitar_momentary"
+   ],
+   "pack": "level(interp(stemloud60_guitar_momentary, 60/s, t))",
+   "live": "absent (decision 3)"
+  },
+  {
+   "name": "song_guitar_level_fast",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_guitar_punch_db"
+   ],
+   "pack": "level(interp(stemloud60_guitar_punch_db))",
+   "live": "absent"
+  },
+  {
+   "name": "song_guitar_level_slow",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_guitar_shortterm"
+   ],
+   "pack": "level(interp(stemloud60_guitar_shortterm))",
+   "live": "absent"
+  },
+  {
+   "name": "song_guitar_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "interp(per-frame share curve, 60/s, t) (algorithms.share)",
+   "live": "absent"
+  },
+  {
+   "name": "song_guitar_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "0"
+  },
+  {
+   "name": "song_piano_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [
+    "notes_piano"
+   ],
+   "pack": "next note start - t",
+   "live": "absent"
+  },
+  {
+   "name": "song_piano_since",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "t - latest note start",
+   "live": "absent"
+  },
+  {
+   "name": "song_piano_strength",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "strength (column 3) of the latest started note",
+   "live": "absent"
+  },
+  {
+   "name": "song_piano_pitch",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "MIDI",
+   "range": "-1..127",
+   "pack_keys": [],
+   "pack": "pitch of the strongest note sounding at t (t_on <= t < t_off; tie -> lowest index); -1 = silent",
+   "live": "absent"
+  },
+  {
+   "name": "song_piano_notes",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "count",
+   "range": ">= 0",
+   "pack_keys": [],
+   "pack": "number of notes sounding at t",
+   "live": "absent"
+  },
+  {
+   "name": "song_piano_level",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_piano_momentary"
+   ],
+   "pack": "level(interp(stemloud60_piano_momentary, 60/s, t))",
+   "live": "absent (decision 3)"
+  },
+  {
+   "name": "song_piano_level_fast",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_piano_punch_db"
+   ],
+   "pack": "level(interp(stemloud60_piano_punch_db))",
+   "live": "absent"
+  },
+  {
+   "name": "song_piano_level_slow",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_piano_shortterm"
+   ],
+   "pack": "level(interp(stemloud60_piano_shortterm))",
+   "live": "absent"
+  },
+  {
+   "name": "song_piano_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "interp(per-frame share curve, 60/s, t) (algorithms.share)",
+   "live": "absent"
+  },
+  {
+   "name": "song_piano_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "0"
+  },
+  {
+   "name": "song_vocals_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [
+    "notes_vocals"
+   ],
+   "pack": "next note start - t",
+   "live": "absent"
+  },
+  {
+   "name": "song_vocals_since",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "t - latest note start",
+   "live": "absent"
+  },
+  {
+   "name": "song_vocals_strength",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "strength (column 3) of the latest started note",
+   "live": "absent"
+  },
+  {
+   "name": "song_vocals_pitch",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "MIDI",
+   "range": "-1..127",
+   "pack_keys": [],
+   "pack": "pitch of the strongest note sounding at t (t_on <= t < t_off; tie -> lowest index); -1 = silent",
+   "live": "absent"
+  },
+  {
+   "name": "song_vocals_notes",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "count",
+   "range": ">= 0",
+   "pack_keys": [],
+   "pack": "number of notes sounding at t",
+   "live": "absent"
+  },
+  {
+   "name": "song_vocals_level",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_vocals_momentary"
+   ],
+   "pack": "level(interp(stemloud60_vocals_momentary, 60/s, t))",
+   "live": "absent (decision 3)"
+  },
+  {
+   "name": "song_vocals_level_fast",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_vocals_punch_db"
+   ],
+   "pack": "level(interp(stemloud60_vocals_punch_db))",
+   "live": "absent"
+  },
+  {
+   "name": "song_vocals_level_slow",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_vocals_shortterm"
+   ],
+   "pack": "level(interp(stemloud60_vocals_shortterm))",
+   "live": "absent"
+  },
+  {
+   "name": "song_vocals_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "interp(per-frame share curve, 60/s, t) (algorithms.share)",
+   "live": "absent"
+  },
+  {
+   "name": "song_vocals_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "0"
+  },
+  {
+   "name": "song_other_in",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [
+    "notes_other"
+   ],
+   "pack": "next note start - t",
+   "live": "absent"
+  },
+  {
+   "name": "song_other_since",
+   "type": "float",
+   "array": 0,
+   "class": "T",
+   "absent": 10000.0,
+   "highp_required": false,
+   "unit": "s",
+   "range": "s, >= 0 (1e4 = never/absent)",
+   "pack_keys": [],
+   "pack": "t - latest note start",
+   "live": "absent"
+  },
+  {
+   "name": "song_other_strength",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [],
+   "pack": "strength (column 3) of the latest started note",
+   "live": "absent"
+  },
+  {
+   "name": "song_other_pitch",
+   "type": "float",
+   "array": 0,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": false,
+   "unit": "MIDI",
+   "range": "-1..127",
+   "pack_keys": [],
+   "pack": "pitch of the strongest note sounding at t (t_on <= t < t_off; tie -> lowest index); -1 = silent",
+   "live": "absent"
+  },
+  {
+   "name": "song_other_notes",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "count",
+   "range": ">= 0",
+   "pack_keys": [],
+   "pack": "number of notes sounding at t",
+   "live": "absent"
+  },
+  {
+   "name": "song_other_level",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_other_momentary"
+   ],
+   "pack": "level(interp(stemloud60_other_momentary, 60/s, t))",
+   "live": "absent (decision 3)"
+  },
+  {
+   "name": "song_other_level_fast",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_other_punch_db"
+   ],
+   "pack": "level(interp(stemloud60_other_punch_db))",
+   "live": "absent"
+  },
+  {
+   "name": "song_other_level_slow",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_other_shortterm"
+   ],
+   "pack": "level(interp(stemloud60_other_shortterm))",
+   "live": "absent"
+  },
+  {
+   "name": "song_other_share",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "stemloud60_*_momentary"
+   ],
+   "pack": "interp(per-frame share curve, 60/s, t) (algorithms.share)",
+   "live": "absent"
+  },
+  {
+   "name": "song_other_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "0"
+  },
+  {
+   "name": "song_mix_level",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "loud60_momentary"
+   ],
+   "pack": "level(interp(loud60_momentary))",
+   "live": "u_rms (conditioned live rms)"
+  },
+  {
+   "name": "song_mix_level_fast",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "loud60_punch_db"
+   ],
+   "pack": "level(interp(loud60_punch_db))",
+   "live": "raw live rms"
+  },
+  {
+   "name": "song_mix_level_slow",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "loud60_shortterm"
+   ],
+   "pack": "level(interp(loud60_shortterm))",
+   "live": "EMA of song_mix_level: e += (1 - exp(-dt/3)) * (x - e), init = first sample"
+  },
+  {
+   "name": "song_mix_energy",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "rel_energy"
+   ],
+   "pack": "interp(rel_energy, 60/s, t)",
+   "live": "live music-state energy (= u_ms_cur_a/b)"
+  },
+  {
+   "name": "song_mix_weight",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "rel_weight"
+   ],
+   "pack": "interp(rel_weight, 60/s, t)",
+   "live": "live music-state weight (= u_ms_cur_a/b)"
+  },
+  {
+   "name": "song_mix_density",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "rel_density"
+   ],
+   "pack": "interp(rel_density, 60/s, t)",
+   "live": "live music-state density (= u_ms_cur_a/b)"
+  },
+  {
+   "name": "song_mix_brightness",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "rel_brightness"
+   ],
+   "pack": "interp(rel_brightness, 60/s, t)",
+   "live": "live music-state brightness (= u_ms_cur_a/b)"
+  },
+  {
+   "name": "song_mix_pulse",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "rel_pulse"
+   ],
+   "pack": "interp(rel_pulse, 60/s, t)",
+   "live": "live music-state pulse (= u_ms_cur_a/b)"
+  },
+  {
+   "name": "song_mix_voice",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": false,
+   "unit": "0..1",
+   "range": "0..1",
+   "pack_keys": [
+    "rel_voice"
+   ],
+   "pack": "interp(rel_voice, 60/s, t)",
+   "live": "live music-state voice (= u_ms_cur_a/b)"
+  },
+  {
+   "name": "song_mix_known",
+   "type": "float",
+   "array": 0,
+   "class": "flag",
+   "absent": null,
+   "highp_required": false,
+   "unit": "0/1/2",
+   "range": "0|1|2",
+   "pack_keys": [],
+   "pack": "2",
+   "live": "1"
+  },
+  {
+   "name": "song_cursor",
+   "type": "float",
+   "array": 18,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": true,
+   "unit": "index",
+   "range": "0..count",
+   "pack_keys": [],
+   "pack": "for table T = 0..17: number of items with time <= t (= index of the first item that starts AFTER now; searchsorted side=right)",
+   "live": "same rule on the live table"
+  },
+  {
+   "name": "song_sounding",
+   "type": "float",
+   "array": 5,
+   "class": "C",
+   "absent": -1.0,
+   "highp_required": true,
+   "unit": "index",
+   "range": "0..cursor",
+   "pack_keys": [],
+   "pack": "for note tables 5..9: number of leading notes whose prefix-max t_off <= t (all earlier notes have ended); sounding notes are among [sounding, cursor)",
+   "live": "0 (empty tables)"
+  },
+  {
+   "name": "song_curves_rate",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": true,
+   "unit": "frames/s",
+   "range": ">= 0",
+   "pack_keys": [],
+   "pack": "60 / m (m = decimation factor, 1 up to 72,000 frames); set whenever a pack is loaded (cache mode), declared texture or not",
+   "live": "0"
+  },
+  {
+   "name": "song_curves_frames",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": true,
+   "unit": "frames",
+   "range": ">= 0",
+   "pack_keys": [],
+   "pack": "number of (decimated) frames in song_curves; set whenever a pack is loaded (cache mode), declared texture or not",
+   "live": "0"
+  },
+  {
+   "name": "song_spectrum_rate",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": true,
+   "unit": "frames/s",
+   "range": ">= 0",
+   "pack_keys": [],
+   "pack": "60 / m (same m rule, cap 72,000 frames); set whenever a pack is loaded (cache mode), declared texture or not",
+   "live": "0"
+  },
+  {
+   "name": "song_spectrum_frames",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": true,
+   "unit": "frames",
+   "range": ">= 0",
+   "pack_keys": [],
+   "pack": "number of (decimated) frames in song_spectrum; set whenever a pack is loaded (cache mode), declared texture or not",
+   "live": "0"
+  },
+  {
+   "name": "song_curves200_frames",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": true,
+   "unit": "frames",
+   "range": ">= 0",
+   "pack_keys": [],
+   "pack": "number of (decimated) frames in song_curves200; set whenever a pack is loaded (cache mode), declared texture or not",
+   "live": "0"
+  },
+  {
+   "name": "song_spectrum200_frames",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": true,
+   "unit": "frames",
+   "range": ">= 0",
+   "pack_keys": [],
+   "pack": "number of (decimated) frames in song_spectrum200; set whenever a pack is loaded (cache mode), declared texture or not",
+   "live": "0"
+  },
+  {
+   "name": "song_curves200_rate",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": true,
+   "unit": "frames/s",
+   "range": ">= 0",
+   "pack_keys": [],
+   "pack": "200 / m (m rule with cap 120,000 frames) -- ADDED by CLARIFICATION 9; set whenever a pack is loaded (cache mode), declared texture or not",
+   "live": "0"
+  },
+  {
+   "name": "song_spectrum200_rate",
+   "type": "float",
+   "array": 0,
+   "class": "M",
+   "absent": 0.0,
+   "highp_required": true,
+   "unit": "frames/s",
+   "range": ">= 0",
+   "pack_keys": [],
+   "pack": "200 / m (cap 120,000 frames) -- ADDED by CLARIFICATION 9; set whenever a pack is loaded (cache mode), declared texture or not",
+   "live": "0"
+  }
+ ],
+ "cursor_index": [
+  {
+   "i": 0,
+   "table": "kick"
+  },
+  {
+   "i": 1,
+   "table": "snare"
+  },
+  {
+   "i": 2,
+   "table": "tom"
+  },
+  {
+   "i": 3,
+   "table": "hat"
+  },
+  {
+   "i": 4,
+   "table": "cymbal"
+  },
+  {
+   "i": 5,
+   "table": "bass"
+  },
+  {
+   "i": 6,
+   "table": "guitar"
+  },
+  {
+   "i": 7,
+   "table": "piano"
+  },
+  {
+   "i": 8,
+   "table": "vocals"
+  },
+  {
+   "i": 9,
+   "table": "other"
+  },
+  {
+   "i": 10,
+   "table": "beat"
+  },
+  {
+   "i": 11,
+   "table": "bar"
+  },
+  {
+   "i": 12,
+   "table": "section"
+  },
+  {
+   "i": 13,
+   "table": "chord"
+  },
+  {
+   "i": 14,
+   "table": "drop"
+  },
+  {
+   "i": 15,
+   "table": "build"
+  },
+  {
+   "i": 16,
+   "table": "silence"
+  },
+  {
+   "i": 17,
+   "table": "meter"
+  }
+ ],
+ "sounding_index": [
+  {
+   "i": 0,
+   "table": "bass",
+   "T": 5
+  },
+  {
+   "i": 1,
+   "table": "guitar",
+   "T": 6
+  },
+  {
+   "i": 2,
+   "table": "piano",
+   "T": 7
+  },
+  {
+   "i": 3,
+   "table": "vocals",
+   "T": 8
+  },
+  {
+   "i": 4,
+   "table": "other",
+   "T": 9
+  }
+ ],
+ "tables": [
+  {
+   "T": 0,
+   "name": "kick",
+   "texels": 1,
+   "pack_key": "drum_kick",
+   "time_field": "t",
+   "fields": [
+    [
+     "t",
+     "beat_pos",
+     "activation",
+     "peak_dbfs"
+    ]
+   ],
+   "units": [
+    [
+     "s",
+     "beats",
+     "0..1",
+     "dBFS (raw)"
+    ]
+   ],
+   "source": "drum_kick[:, 0..2] = (t, activation, peak); beat_pos = bi(t)",
+   "items_per_row": 2048
+  },
+  {
+   "T": 1,
+   "name": "snare",
+   "texels": 1,
+   "pack_key": "drum_snare",
+   "time_field": "t",
+   "fields": [
+    [
+     "t",
+     "beat_pos",
+     "activation",
+     "peak_dbfs"
+    ]
+   ],
+   "units": [
+    [
+     "s",
+     "beats",
+     "0..1",
+     "dBFS (raw)"
+    ]
+   ],
+   "source": "drum_snare[:, 0..2] = (t, activation, peak); beat_pos = bi(t)",
+   "items_per_row": 2048
+  },
+  {
+   "T": 2,
+   "name": "tom",
+   "texels": 1,
+   "pack_key": "drum_toms",
+   "time_field": "t",
+   "fields": [
+    [
+     "t",
+     "beat_pos",
+     "activation",
+     "peak_dbfs"
+    ]
+   ],
+   "units": [
+    [
+     "s",
+     "beats",
+     "0..1",
+     "dBFS (raw)"
+    ]
+   ],
+   "source": "drum_toms[:, 0..2] = (t, activation, peak); beat_pos = bi(t)",
+   "items_per_row": 2048
+  },
+  {
+   "T": 3,
+   "name": "hat",
+   "texels": 1,
+   "pack_key": "drum_hh",
+   "time_field": "t",
+   "fields": [
+    [
+     "t",
+     "beat_pos",
+     "activation",
+     "peak_dbfs"
+    ]
+   ],
+   "units": [
+    [
+     "s",
+     "beats",
+     "0..1",
+     "dBFS (raw)"
+    ]
+   ],
+   "source": "drum_hh[:, 0..2] = (t, activation, peak); beat_pos = bi(t)",
+   "items_per_row": 2048
+  },
+  {
+   "T": 4,
+   "name": "cymbal",
+   "texels": 1,
+   "pack_key": "drum_cymbals",
+   "time_field": "t",
+   "fields": [
+    [
+     "t",
+     "beat_pos",
+     "activation",
+     "peak_dbfs"
+    ]
+   ],
+   "units": [
+    [
+     "s",
+     "beats",
+     "0..1",
+     "dBFS (raw)"
+    ]
+   ],
+   "source": "drum_cymbals[:, 0..2] = (t, activation, peak); beat_pos = bi(t)",
+   "items_per_row": 2048
+  },
+  {
+   "T": 5,
+   "name": "bass",
+   "texels": 2,
+   "pack_key": "notes_bass",
+   "time_field": "t_on",
+   "fields": [
+    [
+     "t_on",
+     "t_off",
+     "beat_on",
+     "beat_off"
+    ],
+    [
+     "pitch",
+     "strength",
+     "pitch_class",
+     "zero"
+    ]
+   ],
+   "units": [
+    [
+     "s",
+     "s",
+     "beats",
+     "beats"
+    ],
+    [
+     "MIDI",
+     "0..1",
+     "0..11",
+     "-"
+    ]
+   ],
+   "source": "notes_bass[:, 0..3] = (pitch, t_on, t_off, strength), file order (sorted by t_on); beat_on/off = bi(t_on/t_off); pitch_class = pitch mod 12",
+   "items_per_row": 1024
+  },
+  {
+   "T": 6,
+   "name": "guitar",
+   "texels": 2,
+   "pack_key": "notes_guitar",
+   "time_field": "t_on",
+   "fields": [
+    [
+     "t_on",
+     "t_off",
+     "beat_on",
+     "beat_off"
+    ],
+    [
+     "pitch",
+     "strength",
+     "pitch_class",
+     "zero"
+    ]
+   ],
+   "units": [
+    [
+     "s",
+     "s",
+     "beats",
+     "beats"
+    ],
+    [
+     "MIDI",
+     "0..1",
+     "0..11",
+     "-"
+    ]
+   ],
+   "source": "notes_guitar[:, 0..3] = (pitch, t_on, t_off, strength), file order (sorted by t_on); beat_on/off = bi(t_on/t_off); pitch_class = pitch mod 12",
+   "items_per_row": 1024
+  },
+  {
+   "T": 7,
+   "name": "piano",
+   "texels": 2,
+   "pack_key": "notes_piano",
+   "time_field": "t_on",
+   "fields": [
+    [
+     "t_on",
+     "t_off",
+     "beat_on",
+     "beat_off"
+    ],
+    [
+     "pitch",
+     "strength",
+     "pitch_class",
+     "zero"
+    ]
+   ],
+   "units": [
+    [
+     "s",
+     "s",
+     "beats",
+     "beats"
+    ],
+    [
+     "MIDI",
+     "0..1",
+     "0..11",
+     "-"
+    ]
+   ],
+   "source": "notes_piano[:, 0..3] = (pitch, t_on, t_off, strength), file order (sorted by t_on); beat_on/off = bi(t_on/t_off); pitch_class = pitch mod 12",
+   "items_per_row": 1024
+  },
+  {
+   "T": 8,
+   "name": "vocals",
+   "texels": 2,
+   "pack_key": "notes_vocals",
+   "time_field": "t_on",
+   "fields": [
+    [
+     "t_on",
+     "t_off",
+     "beat_on",
+     "beat_off"
+    ],
+    [
+     "pitch",
+     "strength",
+     "pitch_class",
+     "zero"
+    ]
+   ],
+   "units": [
+    [
+     "s",
+     "s",
+     "beats",
+     "beats"
+    ],
+    [
+     "MIDI",
+     "0..1",
+     "0..11",
+     "-"
+    ]
+   ],
+   "source": "notes_vocals[:, 0..3] = (pitch, t_on, t_off, strength), file order (sorted by t_on); beat_on/off = bi(t_on/t_off); pitch_class = pitch mod 12",
+   "items_per_row": 1024
+  },
+  {
+   "T": 9,
+   "name": "other",
+   "texels": 2,
+   "pack_key": "notes_other",
+   "time_field": "t_on",
+   "fields": [
+    [
+     "t_on",
+     "t_off",
+     "beat_on",
+     "beat_off"
+    ],
+    [
+     "pitch",
+     "strength",
+     "pitch_class",
+     "zero"
+    ]
+   ],
+   "units": [
+    [
+     "s",
+     "s",
+     "beats",
+     "beats"
+    ],
+    [
+     "MIDI",
+     "0..1",
+     "0..11",
+     "-"
+    ]
+   ],
+   "source": "notes_other[:, 0..3] = (pitch, t_on, t_off, strength), file order (sorted by t_on); beat_on/off = bi(t_on/t_off); pitch_class = pitch mod 12",
+   "items_per_row": 1024
+  },
+  {
+   "T": 10,
+   "name": "beat",
+   "texels": 6,
+   "pack_key": "beats",
+   "time_field": "t",
+   "fields": [
+    [
+     "t",
+     "strength",
+     "tempo_bpm_raw",
+     "gap_after"
+    ],
+    [
+     "drum_presence",
+     "novelty",
+     "chroma_energy",
+     "chord_fit"
+    ],
+    [
+     "chord_root",
+     "chord_quality",
+     "bar_index",
+     "beat_in_bar"
+    ],
+    [
+     "chroma_C",
+     "chroma_C#",
+     "chroma_D",
+     "chroma_Eb"
+    ],
+    [
+     "chroma_E",
+     "chroma_F",
+     "chroma_F#",
+     "chroma_G"
+    ],
+    [
+     "chroma_Ab",
+     "chroma_A",
+     "chroma_Bb",
+     "chroma_B"
+    ]
+   ],
+   "source": "beats[j], grid_beat_strength, grid_tempo_bpm, grid_gap_after (0/1) | grid_drum_presence, novelty_beats, harm_chroma_energy, harm_chord_fit | harm_chord_root, harm_chord_qual, bar index (last bar with bar_db_idx <= j, -1 before the first), j - bar_db_idx[bar] (-1 before the first) | chroma_beats[0..11, j]",
+   "items_per_row": 341
+  },
+  {
+   "T": 11,
+   "name": "bar",
+   "texels": 3,
+   "pack_key": "downbeats",
+   "time_field": "t",
+   "fields": [
+    [
+     "t",
+     "first_beat",
+     "length_beats",
+     "complete"
+    ],
+    [
+     "regular",
+     "downbeat_strength",
+     "novelty",
+     "tension_0_4"
+    ],
+    [
+     "low_db",
+     "end_t",
+     "end_beat",
+     "meter_segment"
+    ]
+   ],
+   "source": "downbeats[i], bar_db_idx[i], grid_bar_len[i], grid_bar_complete[i] | bar_lock[i], grid_downbeat_strength[i], struct_novelty_bars[i], struct_bar_tension[i] (raw 0..4) | struct_bar_low_db[i], bt(end_beat), end_beat = bar_db_idx[i] + grid_bar_len[i], index of the last meter segment with t_start <= downbeats[i] (-1 if none)",
+   "items_per_row": 682
+  },
+  {
+   "T": 12,
+   "name": "section",
+   "texels": 10,
+   "pack_key": "meta_json.sections",
+   "time_field": "start_s",
+   "fields": [
+    [
+     "start_s",
+     "end_s",
+     "start_beat",
+     "end_beat"
+    ],
+    [
+     "repeat_id",
+     "occurrence",
+     "first",
+     "bars"
+    ],
+    [
+     "score_energy",
+     "score_weight",
+     "score_density",
+     "score_brightness"
+    ],
+    [
+     "score_pulse",
+     "score_voice",
+     "score_tension",
+     "score_impact"
+    ],
+    [
+     "raw_energy",
+     "raw_weight",
+     "raw_density",
+     "raw_brightness"
+    ],
+    [
+     "raw_pulse",
+     "raw_voice",
+     "raw_tension",
+     "raw_impact"
+    ],
+    [
+     "tp_loud",
+     "tp_roll",
+     "tp_bright",
+     "tp_bass_out"
+    ],
+    [
+     "tp_rise_lu",
+     "tp_roll_x",
+     "tp_bright_oct",
+     "tp_bass_out_db"
+    ],
+    [
+     "share_drums",
+     "share_bass",
+     "share_guitar",
+     "share_piano"
+    ],
+    [
+     "share_vocals",
+     "share_other",
+     "snare_accel",
+     "zero"
+    ]
+   ],
+   "source": "meta sections[i] fields; tp_* = tension_parts; first = smallest index with the same repeat_id; share_* = algorithms.section_share; missing numeric field -> -1",
+   "items_per_row": 204
+  },
+  {
+   "T": 13,
+   "name": "chord",
+   "texels": 2,
+   "pack_key": "harm_chord_seg_t",
+   "time_field": "start",
+   "fields": [
+    [
+     "start",
+     "end",
+     "root",
+     "quality"
+    ],
+    [
+     "start_beat",
+     "end_beat",
+     "mean_fit",
+     "zero"
+    ]
+   ],
+   "source": "harm_chord_seg_t[i] (start, end), harm_chord_seg_root, harm_chord_seg_qual | harm_chord_seg_beat[i] (-1 before the first beat), end_beat = harm_chord_seg_beat[i+1] (last: n_beats), mean of harm_chord_fit over beats max(start_beat,0) <= j < end_beat (0 if empty)",
+   "items_per_row": 1024
+  },
+  {
+   "T": 14,
+   "name": "drop",
+   "texels": 3,
+   "pack_key": "meta_json.events(drop, entry)",
+   "time_field": "t",
+   "fields": [
+    [
+     "t",
+     "kind",
+     "strength_lu",
+     "drop_jump_db"
+    ],
+    [
+     "void_s",
+     "low_jump_db",
+     "bass_jump_db",
+     "drum_jump_db"
+    ],
+    [
+     "kicks_before",
+     "kicks_after",
+     "beat_pos",
+     "why"
+    ]
+   ],
+   "source": "events of type drop (kind 0) and entry (kind 1), sorted by t (stable); drop_jump_db = struct_drop_jump_db[k] where |struct_drop_t[k] - t| < 0.01 (else -1; entries -1); why = index in why_codes (else -1); any missing field -> -1; beat_pos = bi(t)",
+   "items_per_row": 682
+  },
+  {
+   "T": 15,
+   "name": "build",
+   "texels": 2,
+   "pack_key": "meta_json.events(build)",
+   "time_field": "t",
+   "fields": [
+    [
+     "t",
+     "until",
+     "score",
+     "into_drop"
+    ],
+    [
+     "bars",
+     "beat_pos",
+     "until_beat",
+     "zero"
+    ]
+   ],
+   "source": "events of type build sorted by t; into_drop true/false -> 1/0; beat_pos = bi(t), until_beat = bi(until); missing -> -1",
+   "items_per_row": 1024
+  },
+  {
+   "T": 16,
+   "name": "silence",
+   "texels": 1,
+   "pack_key": "meta_json.events(silence)",
+   "time_field": "t",
+   "fields": [
+    [
+     "t",
+     "until",
+     "beat_pos",
+     "until_beat"
+    ]
+   ],
+   "source": "events of type silence sorted by t; beat_pos = bi(t), until_beat = bi(until)",
+   "items_per_row": 2048
+  },
+  {
+   "T": 17,
+   "name": "meter",
+   "texels": 1,
+   "pack_key": "meta_json.meter.segments",
+   "time_field": "t_start",
+   "fields": [
+    [
+     "t_start",
+     "n_bars",
+     "beats_per_bar",
+     "beat_pos"
+    ]
+   ],
+   "source": "meter.segments [t_start_s, n_bars, beats_per_bar] in file order; beat_pos = bi(t_start)",
+   "items_per_row": 2048
+  },
+  {
+   "T": 18,
+   "name": "facts",
+   "texels": 16,
+   "pack_key": "meta_json + provenance_json + harm_* + curves_*",
+   "time_field": null,
+   "fields": [
+    [
+     "duration_s",
+     "bpm",
+     "beats_per_bar",
+     "meter_conf"
+    ],
+    [
+     "key_root",
+     "key_quality",
+     "loudness_integrated_lufs",
+     "late_s"
+    ],
+    [
+     "bar_lock_frac",
+     "pack_ver",
+     "n_beats",
+     "n_bars"
+    ],
+    [
+     "grid_ver",
+     "harmony_ver",
+     "curves_ver",
+     "structure_ver"
+    ],
+    [
+     "drum_gain_db",
+     "drum_lufs",
+     "stems_late_samples",
+     "mix_logits_on_stem_time"
+    ],
+    [
+     "density_events_0",
+     "density_events_1",
+     "density_events_2",
+     "density_events_3"
+    ],
+    [
+     "key_score_0",
+     "key_score_1",
+     "key_score_2",
+     "key_score_3"
+    ],
+    [
+     "key_score_4",
+     "key_score_5",
+     "key_score_6",
+     "key_score_7"
+    ],
+    [
+     "key_score_8",
+     "key_score_9",
+     "key_score_10",
+     "key_score_11"
+    ],
+    [
+     "key_score_12",
+     "key_score_13",
+     "key_score_14",
+     "key_score_15"
+    ],
+    [
+     "key_score_16",
+     "key_score_17",
+     "key_score_18",
+     "key_score_19"
+    ],
+    [
+     "key_score_20",
+     "key_score_21",
+     "key_score_22",
+     "key_score_23"
+    ],
+    [
+     "pc_hist_0",
+     "pc_hist_1",
+     "pc_hist_2",
+     "pc_hist_3"
+    ],
+    [
+     "pc_hist_4",
+     "pc_hist_5",
+     "pc_hist_6",
+     "pc_hist_7"
+    ],
+    [
+     "pc_hist_8",
+     "pc_hist_9",
+     "pc_hist_10",
+     "pc_hist_11"
+    ],
+    [
+     "dropped_before_zero_total",
+     "test_overlay",
+     "zero",
+     "zero"
+    ]
+   ],
+   "source": "meta duration_s, bpm, beats_per_bar, meter_conf | key (key_names), loudness_integrated_lufs, provenance late_s | meta bar_lock_frac, provenance pack_ver, len(beats), len(downbeats) | provenance layers.{grid,harmony,curves,structure}.ver | provenance drum_hits.gain_db, drum_hits.lufs, stems_late_samples, mix_logits_on_stem_time (0/1) | curves_density_events[0..3] | harm_key_scores[0..23] (file order) | harm_pc_hist[0..11] | sum(provenance dropped_before_zero values), provenance test_overlay (0/1). Missing -> -1",
+   "items_per_row": 128
+  }
+ ],
+ "textures": [
+  {
+   "name": "song_table",
+   "glsl": "highp sampler2D",
+   "format": "RGBA32F",
+   "filter": "NEAREST",
+   "width": 2048,
+   "cap_rows": 160,
+   "desktop_unit": 18,
+   "layout": "row 0 = directory: texel T = (start_row, count, texels_per_item, items_per_row) for T = 0..18; item i of table T, texel k: row = start_row + i / items_per_row, col = (i % items_per_row) * texels_per_item + k (integer division)"
+  },
+  {
+   "name": "song_curves",
+   "glsl": "highp sampler2D",
+   "format": "R16F",
+   "filter": "NEAREST",
+   "width": 2048,
+   "channels": 48,
+   "cap_frames": 72000,
+   "cap_rows": 1728,
+   "desktop_unit": 19,
+   "layout": "channel c, frame k: x = k % 2048, y = c * rows + k / 2048, rows = ceil(frames / 2048)"
+  },
+  {
+   "name": "song_spectrum",
+   "glsl": "highp sampler2D",
+   "format": "R8 (normalized; value = bands_u8 / 255)",
+   "filter": "NEAREST",
+   "width": 1920,
+   "bands": 120,
+   "cap_frames": 72000,
+   "cap_rows": 4500,
+   "desktop_unit": 20,
+   "layout": "frame k, band b: x = (k % 16) * 120 + b, y = k / 16"
+  },
+  {
+   "name": "song_bands",
+   "glsl": "highp sampler2D",
+   "format": "R32F",
+   "filter": "NEAREST",
+   "width": 120,
+   "cap_rows": 1,
+   "desktop_unit": 21,
+   "layout": "x = band b (centre 27.5 Hz * 2^(b/12)); cache: interp of bands_u8/255 at t (zeros outside [0, duration]); live: desktop its live bands, phone bands_db 0..107 + zeros 108..119"
+  },
+  {
+   "name": "song_curves200",
+   "glsl": "highp sampler2D",
+   "format": "R16F",
+   "filter": "NEAREST",
+   "width": 2048,
+   "channels": 3,
+   "cap_frames": 120000,
+   "cap_rows": 177,
+   "desktop_unit": 22,
+   "lazy": true,
+   "layout": "as song_curves; channels 0..2 = loud200_momentary, loud200_punch_db, loud200_shortterm"
+  },
+  {
+   "name": "song_spectrum200",
+   "glsl": "highp sampler2D",
+   "format": "R8 (normalized)",
+   "filter": "NEAREST",
+   "width": 1920,
+   "bands": 120,
+   "cap_frames": 120000,
+   "cap_rows": 7500,
+   "desktop_unit": 23,
+   "lazy": true,
+   "layout": "as song_spectrum, from bands200_u8"
+  }
+ ],
+ "curves": [
+  {
+   "c": 0,
+   "name": "rel_energy",
+   "unit": "0..1",
+   "rule": "rel_energy"
+  },
+  {
+   "c": 1,
+   "name": "rel_weight",
+   "unit": "0..1",
+   "rule": "rel_weight"
+  },
+  {
+   "c": 2,
+   "name": "rel_density",
+   "unit": "0..1",
+   "rule": "rel_density"
+  },
+  {
+   "c": 3,
+   "name": "rel_brightness",
+   "unit": "0..1",
+   "rule": "rel_brightness"
+  },
+  {
+   "c": 4,
+   "name": "rel_pulse",
+   "unit": "0..1",
+   "rule": "rel_pulse"
+  },
+  {
+   "c": 5,
+   "name": "rel_voice",
+   "unit": "0..1",
+   "rule": "rel_voice"
+  },
+  {
+   "c": 6,
+   "name": "energy_raw",
+   "unit": "LUFS",
+   "rule": "curve_loudness_lufs"
+  },
+  {
+   "c": 7,
+   "name": "weight_raw",
+   "unit": "share",
+   "rule": "curve_weight"
+  },
+  {
+   "c": 8,
+   "name": "density_raw",
+   "unit": "events/s",
+   "rule": "curve_density_per_s"
+  },
+  {
+   "c": 9,
+   "name": "brightness_raw",
+   "unit": "Hz",
+   "rule": "curve_brightness_hz"
+  },
+  {
+   "c": 10,
+   "name": "pulse_raw",
+   "unit": "0..1",
+   "rule": "curve_pulse"
+  },
+  {
+   "c": 11,
+   "name": "voice_raw",
+   "unit": "share",
+   "rule": "curve_voice"
+  },
+  {
+   "c": 12,
+   "name": "mix_lufs",
+   "unit": "LUFS",
+   "rule": "loud60_momentary"
+  },
+  {
+   "c": 13,
+   "name": "mix_fast_lufs",
+   "unit": "LUFS",
+   "rule": "loud60_punch_db"
+  },
+  {
+   "c": 14,
+   "name": "mix_slow_lufs",
+   "unit": "LUFS",
+   "rule": "loud60_shortterm"
+  },
+  {
+   "c": 15,
+   "name": "drums_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_drums_momentary"
+  },
+  {
+   "c": 16,
+   "name": "drums_fast_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_drums_punch_db"
+  },
+  {
+   "c": 17,
+   "name": "drums_slow_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_drums_shortterm"
+  },
+  {
+   "c": 18,
+   "name": "bass_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_bass_momentary"
+  },
+  {
+   "c": 19,
+   "name": "bass_fast_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_bass_punch_db"
+  },
+  {
+   "c": 20,
+   "name": "bass_slow_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_bass_shortterm"
+  },
+  {
+   "c": 21,
+   "name": "guitar_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_guitar_momentary"
+  },
+  {
+   "c": 22,
+   "name": "guitar_fast_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_guitar_punch_db"
+  },
+  {
+   "c": 23,
+   "name": "guitar_slow_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_guitar_shortterm"
+  },
+  {
+   "c": 24,
+   "name": "piano_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_piano_momentary"
+  },
+  {
+   "c": 25,
+   "name": "piano_fast_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_piano_punch_db"
+  },
+  {
+   "c": 26,
+   "name": "piano_slow_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_piano_shortterm"
+  },
+  {
+   "c": 27,
+   "name": "vocals_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_vocals_momentary"
+  },
+  {
+   "c": 28,
+   "name": "vocals_fast_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_vocals_punch_db"
+  },
+  {
+   "c": 29,
+   "name": "vocals_slow_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_vocals_shortterm"
+  },
+  {
+   "c": 30,
+   "name": "other_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_other_momentary"
+  },
+  {
+   "c": 31,
+   "name": "other_fast_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_other_punch_db"
+  },
+  {
+   "c": 32,
+   "name": "other_slow_lufs",
+   "unit": "LUFS",
+   "rule": "stemloud60_other_shortterm"
+  },
+  {
+   "c": 33,
+   "name": "drums_share",
+   "unit": "0..1",
+   "rule": "algorithms.share (derived)"
+  },
+  {
+   "c": 34,
+   "name": "bass_share",
+   "unit": "0..1",
+   "rule": "algorithms.share (derived)"
+  },
+  {
+   "c": 35,
+   "name": "guitar_share",
+   "unit": "0..1",
+   "rule": "algorithms.share (derived)"
+  },
+  {
+   "c": 36,
+   "name": "piano_share",
+   "unit": "0..1",
+   "rule": "algorithms.share (derived)"
+  },
+  {
+   "c": 37,
+   "name": "vocals_share",
+   "unit": "0..1",
+   "rule": "algorithms.share (derived)"
+  },
+  {
+   "c": 38,
+   "name": "other_share",
+   "unit": "0..1",
+   "rule": "algorithms.share (derived)"
+  },
+  {
+   "c": 39,
+   "name": "act_mix_b",
+   "unit": "logit",
+   "rule": "resample50to60(act_mix_b)"
+  },
+  {
+   "c": 40,
+   "name": "act_mix_d",
+   "unit": "logit",
+   "rule": "resample50to60(act_mix_d)"
+  },
+  {
+   "c": 41,
+   "name": "act_dr_b",
+   "unit": "logit",
+   "rule": "resample50to60(act_dr_b)"
+  },
+  {
+   "c": 42,
+   "name": "act_dr_d",
+   "unit": "logit",
+   "rule": "resample50to60(act_dr_d)"
+  },
+  {
+   "c": 43,
+   "name": "act_mix_db",
+   "unit": "dB",
+   "rule": "resample50to60(act_mix_db)"
+  },
+  {
+   "c": 44,
+   "name": "act_dr_db",
+   "unit": "dB",
+   "rule": "resample50to60(act_dr_db)"
+  },
+  {
+   "c": 45,
+   "name": "beat_prob",
+   "unit": "0..1",
+   "rule": "resample50to60(grid_beat_prob)"
+  },
+  {
+   "c": 46,
+   "name": "bar_prob",
+   "unit": "0..1",
+   "rule": "resample50to60(grid_downbeat_prob)"
+  },
+  {
+   "c": 47,
+   "name": "drum_presence_db",
+   "unit": "dB",
+   "rule": "resample50to60(act_dr_db - act_mix_db) (difference in float64 at 50/s, then resampled)"
+  }
+ ],
+ "curves200": [
+  {
+   "c": 0,
+   "name": "mix_lufs",
+   "rule": "loud200_momentary"
+  },
+  {
+   "c": 1,
+   "name": "mix_fast_lufs",
+   "rule": "loud200_punch_db"
+  },
+  {
+   "c": 2,
+   "name": "mix_slow_lufs",
+   "rule": "loud200_shortterm"
+  }
+ ],
+ "defines": {
+  "SONG_T_KICK": 0,
+  "SONG_T_SNARE": 1,
+  "SONG_T_TOM": 2,
+  "SONG_T_HAT": 3,
+  "SONG_T_CYMBAL": 4,
+  "SONG_T_BASS": 5,
+  "SONG_T_GUITAR": 6,
+  "SONG_T_PIANO": 7,
+  "SONG_T_VOCALS": 8,
+  "SONG_T_OTHER": 9,
+  "SONG_T_BEAT": 10,
+  "SONG_T_BAR": 11,
+  "SONG_T_SECTION": 12,
+  "SONG_T_CHORD": 13,
+  "SONG_T_DROP": 14,
+  "SONG_T_BUILD": 15,
+  "SONG_T_SILENCE": 16,
+  "SONG_T_METER": 17,
+  "SONG_T_FACTS": 18,
+  "SONG_C_ENERGY": 0,
+  "SONG_C_WEIGHT": 1,
+  "SONG_C_DENSITY": 2,
+  "SONG_C_BRIGHTNESS": 3,
+  "SONG_C_PULSE": 4,
+  "SONG_C_VOICE": 5,
+  "SONG_C_ENERGY_RAW": 6,
+  "SONG_C_WEIGHT_RAW": 7,
+  "SONG_C_DENSITY_RAW": 8,
+  "SONG_C_BRIGHTNESS_RAW": 9,
+  "SONG_C_PULSE_RAW": 10,
+  "SONG_C_VOICE_RAW": 11,
+  "SONG_C_MIX_LUFS": 12,
+  "SONG_C_MIX_FAST_LUFS": 13,
+  "SONG_C_MIX_SLOW_LUFS": 14,
+  "SONG_C_DRUMS_LUFS": 15,
+  "SONG_C_DRUMS_FAST_LUFS": 16,
+  "SONG_C_DRUMS_SLOW_LUFS": 17,
+  "SONG_C_BASS_LUFS": 18,
+  "SONG_C_BASS_FAST_LUFS": 19,
+  "SONG_C_BASS_SLOW_LUFS": 20,
+  "SONG_C_GUITAR_LUFS": 21,
+  "SONG_C_GUITAR_FAST_LUFS": 22,
+  "SONG_C_GUITAR_SLOW_LUFS": 23,
+  "SONG_C_PIANO_LUFS": 24,
+  "SONG_C_PIANO_FAST_LUFS": 25,
+  "SONG_C_PIANO_SLOW_LUFS": 26,
+  "SONG_C_VOCALS_LUFS": 27,
+  "SONG_C_VOCALS_FAST_LUFS": 28,
+  "SONG_C_VOCALS_SLOW_LUFS": 29,
+  "SONG_C_OTHER_LUFS": 30,
+  "SONG_C_OTHER_FAST_LUFS": 31,
+  "SONG_C_OTHER_SLOW_LUFS": 32,
+  "SONG_C_DRUMS_SHARE": 33,
+  "SONG_C_BASS_SHARE": 34,
+  "SONG_C_GUITAR_SHARE": 35,
+  "SONG_C_PIANO_SHARE": 36,
+  "SONG_C_VOCALS_SHARE": 37,
+  "SONG_C_OTHER_SHARE": 38,
+  "SONG_C_ACT_MIX_B": 39,
+  "SONG_C_ACT_MIX_D": 40,
+  "SONG_C_ACT_DR_B": 41,
+  "SONG_C_ACT_DR_D": 42,
+  "SONG_C_ACT_MIX_DB": 43,
+  "SONG_C_ACT_DR_DB": 44,
+  "SONG_C_BEAT_PROB": 45,
+  "SONG_C_BAR_PROB": 46,
+  "SONG_C_DRUM_PRESENCE_DB": 47
+ },
+ "aliases": [
+  {
+   "meaning": "beat count (wraps 1024)",
+   "desktop": "u_beat_count",
+   "phone": "beatCount",
+   "type": "float",
+   "rule": "both names on both machines"
+  },
+  {
+   "meaning": "beat phase",
+   "desktop": "u_beat_phase",
+   "phone": "beatPhase",
+   "type": "float",
+   "rule": "both"
+  },
+  {
+   "meaning": "beat confidence",
+   "desktop": "u_beat_conf",
+   "phone": "beatConf",
+   "type": "float",
+   "rule": "both"
+  },
+  {
+   "meaning": "tempo",
+   "desktop": "u_beat_bpm",
+   "phone": "beatBpm",
+   "type": "float",
+   "rule": "both"
+  },
+  {
+   "meaning": "beat length (s)",
+   "desktop": "u_tbeat",
+   "phone": null,
+   "type": "float",
+   "rule": "phone adds u_tbeat = 60 / bpm"
+  },
+  {
+   "meaning": "clock source",
+   "desktop": null,
+   "phone": "beatSource",
+   "type": "int",
+   "rule": "desktop sets beatSource = 4 while its clock runs, else 0; a sim.py that sets it pushes later and wins"
+  },
+  {
+   "meaning": "mix bands norm_db",
+   "desktop": "bands",
+   "phone": "bands_db",
+   "type": "sampler/array",
+   "rule": "desktop adds bands_db (= its bands; indices 0..107 same frequencies)"
+  }
+ ],
+ "not_aliased": [
+  {
+   "name": "u_beat_bar_phase",
+   "why": "desktop constant-bar value; would mean two things. Use song_bar_phase"
+  },
+  {
+   "name": "bands",
+   "why": "norm_db on the desktop, LINEAR on the phone; each keeps its meaning. Use song_bands"
+  }
+ ],
+ "reserved": {
+  "identifier_prefix": "song_",
+  "macro_prefix": "SONG_",
+  "rule": "every identifier matching \\bsong_\\w+ must be a uniforms[] or textures[] name; every token matching \\bSONG_\\w+ must be a defines[] name, and a #define of it must have the names-file value. Helper functions are camelCase (songHas, songItem, songCurve, songSpectrum, songSelfcheck*) and not reserved.",
+  "unchanged_old_names": "u_ms_* (14), bands, u_rms ... u_onset, beatCount/u_beat_* keep name, type, meaning"
+ },
+ "validation": {
+  "order": "1) strip comments (/*...*/ and //... -> one space each; newlines inside block comments kept); 2) rule 1 over song_ identifiers then SONG_ tokens, in source order, each distinct name once; 3) declarations in source order: rule 3 (type/array) and, only if the type is right, rule 2 (precision). Report ALL errors in that order.",
+  "declaration_regex": "\\buniform\\s+(?:(lowp|mediump|highp)\\s+)?(\\w+)\\s+([^;]*);  then names = comma split, each ^\\s*(\\w+)\\s*(?:\\[\\s*(\\d+)\\s*\\])?\\s*$",
+  "highp_rule": "a highp_required uniform is OK if its declaration has 'highp' or a statement 'precision highp float;' appears EARLIER in the same comment-stripped compilation unit; a song sampler is OK only with 'highp' in its own declaration",
+  "suggestion": "did-you-mean = the candidate with the smallest Levenshtein distance (unit costs); ties -> first in names-file order; candidates = uniforms then textures (for song_), defines (for SONG_)",
+  "messages": {
+   "unknown": "song input: '{name}' is not a song input (did you mean '{suggestion}'?) — SONG_INPUT_SPEC.md",
+   "stale_define": "song input: '{name}' is {expected} in the names file, defined as {found} — SONG_INPUT_SPEC.md",
+   "precision_sampler": "song input: '{name}' must be 'uniform highp sampler2D' (half precision would corrupt times and indices)",
+   "precision_float": "song input: '{name}' must be 'uniform highp float' (half precision would corrupt times and indices)",
+   "type": "song input: '{name}' is {expected}, declared {found}"
+  },
+  "type_strings": "float, float[18], sampler2D ... ; declared string = '<type>' or '<type>[<n>]' as written",
+  "where_checked": "on the declaration in the source (not glGetActiveUniform: drivers shrink arrays to the used size) -- CLARIFICATION 7"
+ },
+ "protocols": {
+  "beatmaps_json_fields": [
+   "pack",
+   "pack_bytes",
+   "pack_created",
+   "pack_song_id"
+  ],
+  "go_signal_pause": "pause <phone_ms> <pos_s> <key>  (resume = a fresh go line)",
+  "offsets_file": "~/.shader/song_offsets.json {\"phone:speaker\": ms, \"phone:bt:<device name>\": ms, \"phone:wired\": ms, \"comrade-go\": ms}",
+  "log_lines": [
+   "SongInput names v<version> <sha16>",
+   "SongInput load <ms> <song>",
+   "SongInput stale <song>",
+   "SongInput error <message>",
+   "SongInput calibrate <route> lag=<ms> quality=<x>"
+  ]
+ },
+ "half_float_rules": [
+  "song samplers: 'uniform highp sampler2D' always (validator error otherwise).",
+  "song_time, song_beat, song_bar, song_section, song_cursor, song_sounding and the texture facts: highp.",
+  "compute dt = item.t - song_time in highp; only such small RELATIVE values may go into fp16 state (<= 2 ms error up to 8 s, <= 8 ms up to 30 s).",
+  "never store absolute times, beat positions or item indices in fp16 (exact integers only to 2048).",
+  "a half-float device reads song_table as RGBA32F and song_curves as R16F; absent sentinels (1e4, 0, -1) are fp16-safe (max 65504)."
+ ],
+ "helper_glsl": "#define SONG_T_KICK 0\n#define SONG_T_SNARE 1\n#define SONG_T_TOM 2\n#define SONG_T_HAT 3\n#define SONG_T_CYMBAL 4\n#define SONG_T_BASS 5\n#define SONG_T_GUITAR 6\n#define SONG_T_PIANO 7\n#define SONG_T_VOCALS 8\n#define SONG_T_OTHER 9\n#define SONG_T_BEAT 10\n#define SONG_T_BAR 11\n#define SONG_T_SECTION 12\n#define SONG_T_CHORD 13\n#define SONG_T_DROP 14\n#define SONG_T_BUILD 15\n#define SONG_T_SILENCE 16\n#define SONG_T_METER 17\n#define SONG_T_FACTS 18\n// true if table T has item i (false for any absent table / item: live mode, loading, past the end)\nbool songHas(highp sampler2D tab, int T, int i) {\n\thighp vec4 d = texelFetch(tab, ivec2(T, 0), 0);          // (start_row, count, texels_per_item, items_per_row)\n\treturn i >= 0 && float(i) < d.y && d.z >= 1.0 && d.w >= 1.0;\n}\n// texel k of item i of table T; an absent item reads vec4(1e4) (= \"never\" for its time fields)\nhighp vec4 songItem(highp sampler2D tab, int T, int i, int k) {\n\thighp vec4 d = texelFetch(tab, ivec2(T, 0), 0);\n\tif (i < 0 || float(i) >= d.y || d.z < 1.0 || d.w < 1.0 || k < 0 || float(k) >= d.z) return vec4(1e4);\n\tint ipr = int(d.w), tpi = int(d.z);\n\treturn texelFetch(tab, ivec2((i % ipr) * tpi + k, int(d.x) + i / ipr), 0);\n}\n// curve channel c at song time t; 0.0 when there is no data\nhighp float songCurve(highp sampler2D cv, int c, highp float t, highp float rate, highp float frames) {\n\tif (frames < 1.0 || rate <= 0.0) return 0.0;\n\tint n = int(frames), k = clamp(int(t * rate), 0, n - 1), rows = (n + 2047) / 2048;\n\treturn texelFetch(cv, ivec2(k % 2048, c * rows + k / 2048), 0).r;\n}\nhighp float songSpectrum(highp sampler2D sp, int band, highp float t, highp float rate, highp float frames) {\n\tif (frames < 1.0 || rate <= 0.0 || band < 0 || band > 119) return 0.0;\n\tint k = clamp(int(t * rate), 0, int(frames) - 1);\n\treturn texelFetch(sp, ivec2((k % 16) * 120 + band, k / 16), 0).r;\n}\n",
+ "helper_curve_defines_glsl": "#define SONG_C_ENERGY 0\n#define SONG_C_WEIGHT 1\n#define SONG_C_DENSITY 2\n#define SONG_C_BRIGHTNESS 3\n#define SONG_C_PULSE 4\n#define SONG_C_VOICE 5\n#define SONG_C_ENERGY_RAW 6\n#define SONG_C_WEIGHT_RAW 7\n#define SONG_C_DENSITY_RAW 8\n#define SONG_C_BRIGHTNESS_RAW 9\n#define SONG_C_PULSE_RAW 10\n#define SONG_C_VOICE_RAW 11\n#define SONG_C_MIX_LUFS 12\n#define SONG_C_MIX_FAST_LUFS 13\n#define SONG_C_MIX_SLOW_LUFS 14\n#define SONG_C_DRUMS_LUFS 15\n#define SONG_C_DRUMS_FAST_LUFS 16\n#define SONG_C_DRUMS_SLOW_LUFS 17\n#define SONG_C_BASS_LUFS 18\n#define SONG_C_BASS_FAST_LUFS 19\n#define SONG_C_BASS_SLOW_LUFS 20\n#define SONG_C_GUITAR_LUFS 21\n#define SONG_C_GUITAR_FAST_LUFS 22\n#define SONG_C_GUITAR_SLOW_LUFS 23\n#define SONG_C_PIANO_LUFS 24\n#define SONG_C_PIANO_FAST_LUFS 25\n#define SONG_C_PIANO_SLOW_LUFS 26\n#define SONG_C_VOCALS_LUFS 27\n#define SONG_C_VOCALS_FAST_LUFS 28\n#define SONG_C_VOCALS_SLOW_LUFS 29\n#define SONG_C_OTHER_LUFS 30\n#define SONG_C_OTHER_FAST_LUFS 31\n#define SONG_C_OTHER_SLOW_LUFS 32\n#define SONG_C_DRUMS_SHARE 33\n#define SONG_C_BASS_SHARE 34\n#define SONG_C_GUITAR_SHARE 35\n#define SONG_C_PIANO_SHARE 36\n#define SONG_C_VOCALS_SHARE 37\n#define SONG_C_OTHER_SHARE 38\n#define SONG_C_ACT_MIX_B 39\n#define SONG_C_ACT_MIX_D 40\n#define SONG_C_ACT_DR_B 41\n#define SONG_C_ACT_DR_D 42\n#define SONG_C_ACT_MIX_DB 43\n#define SONG_C_ACT_DR_DB 44\n#define SONG_C_BEAT_PROB 45\n#define SONG_C_BAR_PROB 46\n#define SONG_C_DRUM_PRESENCE_DB 47\n",
+ "selfcheck_body_glsl": "uniform highp float song_cached;\nuniform highp float song_playing;\nuniform highp float song_jumps;\nuniform highp float song_time;\nuniform highp float song_duration;\nuniform highp float song_phase;\nuniform highp float song_tempo;\nuniform highp float song_tempo_usual;\nuniform highp float song_beat;\nuniform highp float song_beat_phase;\nuniform highp float song_beat_length;\nuniform highp float song_beat_strength;\nuniform highp float song_beat_prob;\nuniform highp float song_drums_presence;\nuniform highp float song_beat_known;\nuniform highp float song_bar;\nuniform highp float song_bar_phase;\nuniform highp float song_bar_length;\nuniform highp float song_bar_length_beats;\nuniform highp float song_bar_since;\nuniform highp float song_bar_since_beats;\nuniform highp float song_bar_in;\nuniform highp float song_bar_in_beats;\nuniform highp float song_bar_regular;\nuniform highp float song_bar_complete;\nuniform highp float song_bar_strength;\nuniform highp float song_bar_prob;\nuniform highp float song_bar_tension;\nuniform highp float song_bar_novelty;\nuniform highp float song_bar_low;\nuniform highp float song_bar_known;\nuniform highp float song_meter;\nuniform highp float song_meter_usual;\nuniform highp float song_meter_next;\nuniform highp float song_meter_in;\nuniform highp float song_meter_known;\nuniform highp float song_section;\nuniform highp float song_section_repeat;\nuniform highp float song_section_first;\nuniform highp float song_section_occurrence;\nuniform highp float song_section_since;\nuniform highp float song_section_in;\nuniform highp float song_section_length;\nuniform highp float song_section_in_beats;\nuniform highp float song_section_phase;\nuniform highp float song_section_energy;\nuniform highp float song_section_weight;\nuniform highp float song_section_density;\nuniform highp float song_section_brightness;\nuniform highp float song_section_pulse;\nuniform highp float song_section_voice;\nuniform highp float song_section_tension;\nuniform highp float song_section_impact;\nuniform highp float song_section_next_energy;\nuniform highp float song_section_next_weight;\nuniform highp float song_section_next_density;\nuniform highp float song_section_next_brightness;\nuniform highp float song_section_next_pulse;\nuniform highp float song_section_next_voice;\nuniform highp float song_section_next_tension;\nuniform highp float song_section_next_impact;\nuniform highp float song_section_next_repeat;\nuniform highp float song_section_next_first;\nuniform highp float song_section_drums_share;\nuniform highp float song_section_bass_share;\nuniform highp float song_section_guitar_share;\nuniform highp float song_section_piano_share;\nuniform highp float song_section_vocals_share;\nuniform highp float song_section_other_share;\nuniform highp float song_section_next_drums_share;\nuniform highp float song_section_next_bass_share;\nuniform highp float song_section_next_guitar_share;\nuniform highp float song_section_next_piano_share;\nuniform highp float song_section_next_vocals_share;\nuniform highp float song_section_next_other_share;\nuniform highp float song_section_known;\nuniform highp float song_chord_root;\nuniform highp float song_chord_quality;\nuniform highp float song_chord_fit;\nuniform highp float song_chord_since;\nuniform highp float song_chord_in;\nuniform highp float song_chord_next_root;\nuniform highp float song_chord_next_quality;\nuniform highp float song_chord_known;\nuniform highp float song_key_root;\nuniform highp float song_key_quality;\nuniform highp float song_key_known;\nuniform highp float song_chroma[12];\nuniform highp float song_drop_in;\nuniform highp float song_drop_since;\nuniform highp float song_drop_strength;\nuniform highp float song_drop_kind;\nuniform highp float song_drop_next_strength;\nuniform highp float song_drop_next_kind;\nuniform highp float song_build_on;\nuniform highp float song_build_phase;\nuniform highp float song_build_in;\nuniform highp float song_build_since;\nuniform highp float song_silence_on;\nuniform highp float song_silence_phase;\nuniform highp float song_silence_in;\nuniform highp float song_silence_since;\nuniform highp float song_drop_known;\nuniform highp float song_build_known;\nuniform highp float song_silence_known;\nuniform highp float song_kick_in;\nuniform highp float song_kick_in_beats;\nuniform highp float song_kick_since;\nuniform highp float song_kick_since_beats;\nuniform highp float song_kick_strength;\nuniform highp float song_kick_known;\nuniform highp float song_snare_in;\nuniform highp float song_snare_in_beats;\nuniform highp float song_snare_since;\nuniform highp float song_snare_since_beats;\nuniform highp float song_snare_strength;\nuniform highp float song_snare_known;\nuniform highp float song_tom_in;\nuniform highp float song_tom_in_beats;\nuniform highp float song_tom_since;\nuniform highp float song_tom_since_beats;\nuniform highp float song_tom_strength;\nuniform highp float song_tom_known;\nuniform highp float song_hat_in;\nuniform highp float song_hat_in_beats;\nuniform highp float song_hat_since;\nuniform highp float song_hat_since_beats;\nuniform highp float song_hat_strength;\nuniform highp float song_hat_known;\nuniform highp float song_cymbal_in;\nuniform highp float song_cymbal_in_beats;\nuniform highp float song_cymbal_since;\nuniform highp float song_cymbal_since_beats;\nuniform highp float song_cymbal_strength;\nuniform highp float song_cymbal_known;\nuniform highp float song_drums_level;\nuniform highp float song_drums_level_fast;\nuniform highp float song_drums_level_slow;\nuniform highp float song_drums_share;\nuniform highp float song_drums_known;\nuniform highp float song_bass_in;\nuniform highp float song_bass_since;\nuniform highp float song_bass_strength;\nuniform highp float song_bass_pitch;\nuniform highp float song_bass_notes;\nuniform highp float song_bass_level;\nuniform highp float song_bass_level_fast;\nuniform highp float song_bass_level_slow;\nuniform highp float song_bass_share;\nuniform highp float song_bass_known;\nuniform highp float song_guitar_in;\nuniform highp float song_guitar_since;\nuniform highp float song_guitar_strength;\nuniform highp float song_guitar_pitch;\nuniform highp float song_guitar_notes;\nuniform highp float song_guitar_level;\nuniform highp float song_guitar_level_fast;\nuniform highp float song_guitar_level_slow;\nuniform highp float song_guitar_share;\nuniform highp float song_guitar_known;\nuniform highp float song_piano_in;\nuniform highp float song_piano_since;\nuniform highp float song_piano_strength;\nuniform highp float song_piano_pitch;\nuniform highp float song_piano_notes;\nuniform highp float song_piano_level;\nuniform highp float song_piano_level_fast;\nuniform highp float song_piano_level_slow;\nuniform highp float song_piano_share;\nuniform highp float song_piano_known;\nuniform highp float song_vocals_in;\nuniform highp float song_vocals_since;\nuniform highp float song_vocals_strength;\nuniform highp float song_vocals_pitch;\nuniform highp float song_vocals_notes;\nuniform highp float song_vocals_level;\nuniform highp float song_vocals_level_fast;\nuniform highp float song_vocals_level_slow;\nuniform highp float song_vocals_share;\nuniform highp float song_vocals_known;\nuniform highp float song_other_in;\nuniform highp float song_other_since;\nuniform highp float song_other_strength;\nuniform highp float song_other_pitch;\nuniform highp float song_other_notes;\nuniform highp float song_other_level;\nuniform highp float song_other_level_fast;\nuniform highp float song_other_level_slow;\nuniform highp float song_other_share;\nuniform highp float song_other_known;\nuniform highp float song_mix_level;\nuniform highp float song_mix_level_fast;\nuniform highp float song_mix_level_slow;\nuniform highp float song_mix_energy;\nuniform highp float song_mix_weight;\nuniform highp float song_mix_density;\nuniform highp float song_mix_brightness;\nuniform highp float song_mix_pulse;\nuniform highp float song_mix_voice;\nuniform highp float song_mix_known;\nuniform highp float song_cursor[18];\nuniform highp float song_sounding[5];\nuniform highp float song_curves_rate;\nuniform highp float song_curves_frames;\nuniform highp float song_spectrum_rate;\nuniform highp float song_spectrum_frames;\nuniform highp float song_curves200_frames;\nuniform highp float song_spectrum200_frames;\nuniform highp float song_curves200_rate;\nuniform highp float song_spectrum200_rate;\nuniform highp sampler2D song_table;\nuniform highp sampler2D song_curves;\nuniform highp sampler2D song_spectrum;\nuniform highp sampler2D song_bands;\nuniform highp sampler2D song_curves200;\nuniform highp sampler2D song_spectrum200;\n// Self-check (SONG_INPUT_SPEC.md F.S3). Output texel p = (x 0..255, y 0..3) of a 256x4 r32f target holds\n// songSelfcheck(p); the meaning of every texel is names-file \"selfcheck_layout\" (index y*256+x).\nhighp float songSelfcheckRow0(int x) {\n\tswitch (x) {\n\t\tcase 0: return song_cached;\n\t\tcase 1: return song_playing;\n\t\tcase 2: return song_jumps;\n\t\tcase 3: return song_time;\n\t\tcase 4: return song_duration;\n\t\tcase 5: return song_phase;\n\t\tcase 6: return song_tempo;\n\t\tcase 7: return song_tempo_usual;\n\t\tcase 8: return song_beat;\n\t\tcase 9: return song_beat_phase;\n\t\tcase 10: return song_beat_length;\n\t\tcase 11: return song_beat_strength;\n\t\tcase 12: return song_beat_prob;\n\t\tcase 13: return song_drums_presence;\n\t\tcase 14: return song_beat_known;\n\t\tcase 15: return song_bar;\n\t\tcase 16: return song_bar_phase;\n\t\tcase 17: return song_bar_length;\n\t\tcase 18: return song_bar_length_beats;\n\t\tcase 19: return song_bar_since;\n\t\tcase 20: return song_bar_since_beats;\n\t\tcase 21: return song_bar_in;\n\t\tcase 22: return song_bar_in_beats;\n\t\tcase 23: return song_bar_regular;\n\t\tcase 24: return song_bar_complete;\n\t\tcase 25: return song_bar_strength;\n\t\tcase 26: return song_bar_prob;\n\t\tcase 27: return song_bar_tension;\n\t\tcase 28: return song_bar_novelty;\n\t\tcase 29: return song_bar_low;\n\t\tcase 30: return song_bar_known;\n\t\tcase 31: return song_meter;\n\t\tcase 32: return song_meter_usual;\n\t\tcase 33: return song_meter_next;\n\t\tcase 34: return song_meter_in;\n\t\tcase 35: return song_meter_known;\n\t\tcase 36: return song_section;\n\t\tcase 37: return song_section_repeat;\n\t\tcase 38: return song_section_first;\n\t\tcase 39: return song_section_occurrence;\n\t\tcase 40: return song_section_since;\n\t\tcase 41: return song_section_in;\n\t\tcase 42: return song_section_length;\n\t\tcase 43: return song_section_in_beats;\n\t\tcase 44: return song_section_phase;\n\t\tcase 45: return song_section_energy;\n\t\tcase 46: return song_section_weight;\n\t\tcase 47: return song_section_density;\n\t\tcase 48: return song_section_brightness;\n\t\tcase 49: return song_section_pulse;\n\t\tcase 50: return song_section_voice;\n\t\tcase 51: return song_section_tension;\n\t\tcase 52: return song_section_impact;\n\t\tcase 53: return song_section_next_energy;\n\t\tcase 54: return song_section_next_weight;\n\t\tcase 55: return song_section_next_density;\n\t\tcase 56: return song_section_next_brightness;\n\t\tcase 57: return song_section_next_pulse;\n\t\tcase 58: return song_section_next_voice;\n\t\tcase 59: return song_section_next_tension;\n\t\tcase 60: return song_section_next_impact;\n\t\tcase 61: return song_section_next_repeat;\n\t\tcase 62: return song_section_next_first;\n\t\tcase 63: return song_section_drums_share;\n\t\tcase 64: return song_section_bass_share;\n\t\tcase 65: return song_section_guitar_share;\n\t\tcase 66: return song_section_piano_share;\n\t\tcase 67: return song_section_vocals_share;\n\t\tcase 68: return song_section_other_share;\n\t\tcase 69: return song_section_next_drums_share;\n\t\tcase 70: return song_section_next_bass_share;\n\t\tcase 71: return song_section_next_guitar_share;\n\t\tcase 72: return song_section_next_piano_share;\n\t\tcase 73: return song_section_next_vocals_share;\n\t\tcase 74: return song_section_next_other_share;\n\t\tcase 75: return song_section_known;\n\t\tcase 76: return song_chord_root;\n\t\tcase 77: return song_chord_quality;\n\t\tcase 78: return song_chord_fit;\n\t\tcase 79: return song_chord_since;\n\t\tcase 80: return song_chord_in;\n\t\tcase 81: return song_chord_next_root;\n\t\tcase 82: return song_chord_next_quality;\n\t\tcase 83: return song_chord_known;\n\t\tcase 84: return song_key_root;\n\t\tcase 85: return song_key_quality;\n\t\tcase 86: return song_key_known;\n\t\tcase 87: return song_chroma[0];\n\t\tcase 88: return song_chroma[1];\n\t\tcase 89: return song_chroma[2];\n\t\tcase 90: return song_chroma[3];\n\t\tcase 91: return song_chroma[4];\n\t\tcase 92: return song_chroma[5];\n\t\tcase 93: return song_chroma[6];\n\t\tcase 94: return song_chroma[7];\n\t\tcase 95: return song_chroma[8];\n\t\tcase 96: return song_chroma[9];\n\t\tcase 97: return song_chroma[10];\n\t\tcase 98: return song_chroma[11];\n\t\tcase 99: return song_drop_in;\n\t\tcase 100: return song_drop_since;\n\t\tcase 101: return song_drop_strength;\n\t\tcase 102: return song_drop_kind;\n\t\tcase 103: return song_drop_next_strength;\n\t\tcase 104: return song_drop_next_kind;\n\t\tcase 105: return song_build_on;\n\t\tcase 106: return song_build_phase;\n\t\tcase 107: return song_build_in;\n\t\tcase 108: return song_build_since;\n\t\tcase 109: return song_silence_on;\n\t\tcase 110: return song_silence_phase;\n\t\tcase 111: return song_silence_in;\n\t\tcase 112: return song_silence_since;\n\t\tcase 113: return song_drop_known;\n\t\tcase 114: return song_build_known;\n\t\tcase 115: return song_silence_known;\n\t\tcase 116: return song_kick_in;\n\t\tcase 117: return song_kick_in_beats;\n\t\tcase 118: return song_kick_since;\n\t\tcase 119: return song_kick_since_beats;\n\t\tcase 120: return song_kick_strength;\n\t\tcase 121: return song_kick_known;\n\t\tcase 122: return song_snare_in;\n\t\tcase 123: return song_snare_in_beats;\n\t\tcase 124: return song_snare_since;\n\t\tcase 125: return song_snare_since_beats;\n\t\tcase 126: return song_snare_strength;\n\t\tcase 127: return song_snare_known;\n\t\tcase 128: return song_tom_in;\n\t\tcase 129: return song_tom_in_beats;\n\t\tcase 130: return song_tom_since;\n\t\tcase 131: return song_tom_since_beats;\n\t\tcase 132: return song_tom_strength;\n\t\tcase 133: return song_tom_known;\n\t\tcase 134: return song_hat_in;\n\t\tcase 135: return song_hat_in_beats;\n\t\tcase 136: return song_hat_since;\n\t\tcase 137: return song_hat_since_beats;\n\t\tcase 138: return song_hat_strength;\n\t\tcase 139: return song_hat_known;\n\t\tcase 140: return song_cymbal_in;\n\t\tcase 141: return song_cymbal_in_beats;\n\t\tcase 142: return song_cymbal_since;\n\t\tcase 143: return song_cymbal_since_beats;\n\t\tcase 144: return song_cymbal_strength;\n\t\tcase 145: return song_cymbal_known;\n\t\tcase 146: return song_drums_level;\n\t\tcase 147: return song_drums_level_fast;\n\t\tcase 148: return song_drums_level_slow;\n\t\tcase 149: return song_drums_share;\n\t\tcase 150: return song_drums_known;\n\t\tcase 151: return song_bass_in;\n\t\tcase 152: return song_bass_since;\n\t\tcase 153: return song_bass_strength;\n\t\tcase 154: return song_bass_pitch;\n\t\tcase 155: return song_bass_notes;\n\t\tcase 156: return song_bass_level;\n\t\tcase 157: return song_bass_level_fast;\n\t\tcase 158: return song_bass_level_slow;\n\t\tcase 159: return song_bass_share;\n\t\tcase 160: return song_bass_known;\n\t\tcase 161: return song_guitar_in;\n\t\tcase 162: return song_guitar_since;\n\t\tcase 163: return song_guitar_strength;\n\t\tcase 164: return song_guitar_pitch;\n\t\tcase 165: return song_guitar_notes;\n\t\tcase 166: return song_guitar_level;\n\t\tcase 167: return song_guitar_level_fast;\n\t\tcase 168: return song_guitar_level_slow;\n\t\tcase 169: return song_guitar_share;\n\t\tcase 170: return song_guitar_known;\n\t\tcase 171: return song_piano_in;\n\t\tcase 172: return song_piano_since;\n\t\tcase 173: return song_piano_strength;\n\t\tcase 174: return song_piano_pitch;\n\t\tcase 175: return song_piano_notes;\n\t\tcase 176: return song_piano_level;\n\t\tcase 177: return song_piano_level_fast;\n\t\tcase 178: return song_piano_level_slow;\n\t\tcase 179: return song_piano_share;\n\t\tcase 180: return song_piano_known;\n\t\tcase 181: return song_vocals_in;\n\t\tcase 182: return song_vocals_since;\n\t\tcase 183: return song_vocals_strength;\n\t\tcase 184: return song_vocals_pitch;\n\t\tcase 185: return song_vocals_notes;\n\t\tcase 186: return song_vocals_level;\n\t\tcase 187: return song_vocals_level_fast;\n\t\tcase 188: return song_vocals_level_slow;\n\t\tcase 189: return song_vocals_share;\n\t\tcase 190: return song_vocals_known;\n\t\tcase 191: return song_other_in;\n\t\tcase 192: return song_other_since;\n\t\tcase 193: return song_other_strength;\n\t\tcase 194: return song_other_pitch;\n\t\tcase 195: return song_other_notes;\n\t\tcase 196: return song_other_level;\n\t\tcase 197: return song_other_level_fast;\n\t\tcase 198: return song_other_level_slow;\n\t\tcase 199: return song_other_share;\n\t\tcase 200: return song_other_known;\n\t\tcase 201: return song_mix_level;\n\t\tcase 202: return song_mix_level_fast;\n\t\tcase 203: return song_mix_level_slow;\n\t\tcase 204: return song_mix_energy;\n\t\tcase 205: return song_mix_weight;\n\t\tcase 206: return song_mix_density;\n\t\tcase 207: return song_mix_brightness;\n\t\tcase 208: return song_mix_pulse;\n\t\tcase 209: return song_mix_voice;\n\t\tcase 210: return song_mix_known;\n\t\tcase 211: return song_cursor[0];\n\t\tcase 212: return song_cursor[1];\n\t\tcase 213: return song_cursor[2];\n\t\tcase 214: return song_cursor[3];\n\t\tcase 215: return song_cursor[4];\n\t\tcase 216: return song_cursor[5];\n\t\tcase 217: return song_cursor[6];\n\t\tcase 218: return song_cursor[7];\n\t\tcase 219: return song_cursor[8];\n\t\tcase 220: return song_cursor[9];\n\t\tcase 221: return song_cursor[10];\n\t\tcase 222: return song_cursor[11];\n\t\tcase 223: return song_cursor[12];\n\t\tcase 224: return song_cursor[13];\n\t\tcase 225: return song_cursor[14];\n\t\tcase 226: return song_cursor[15];\n\t\tcase 227: return song_cursor[16];\n\t\tcase 228: return song_cursor[17];\n\t\tcase 229: return song_sounding[0];\n\t\tcase 230: return song_sounding[1];\n\t\tcase 231: return song_sounding[2];\n\t\tcase 232: return song_sounding[3];\n\t\tcase 233: return song_sounding[4];\n\t\tcase 234: return song_curves_rate;\n\t\tcase 235: return song_curves_frames;\n\t\tcase 236: return song_spectrum_rate;\n\t\tcase 237: return song_spectrum_frames;\n\t\tcase 238: return song_curves200_frames;\n\t\tcase 239: return song_spectrum200_frames;\n\t\tcase 240: return song_curves200_rate;\n\t\tcase 241: return song_spectrum200_rate;\n\t\tdefault: return 0.0;\n\t}\n}\nhighp float songSelfcheckRow1(int x) {\n\tif (x < 76) return texelFetch(song_table, ivec2(x / 4, 0), 0)[x % 4];\n\tif (x < 220) { int j = x - 76; int T = j / 8; int rel = (j / 4) % 2;\n\t\treturn songItem(song_table, T, int(song_cursor[T]) - 1 + rel, 0)[j % 4]; }\n\tif (x < 240) { int j = x - 220; int T = 5 + j / 4;\n\t\treturn songItem(song_table, T, int(song_cursor[T]) - 1, 1)[j % 4]; }\n\tint j = x - 240;\n\treturn songItem(song_table, 18, 0, j / 4)[j % 4];\n}\nhighp float songSelfcheckRow2(int x) {\n\tif (x < 144) { int c = x % 48; highp float dt = x < 48 ? 0.0 : (x < 96 ? -1.0 : 1.0);\n\t\treturn songCurve(song_curves, c, song_time + dt, song_curves_rate, song_curves_frames); }\n\tif (x < 150) { int j = x - 144; highp float dt = j < 3 ? 0.0 : 0.5;\n\t\treturn songCurve(song_curves200, j % 3, song_time + dt, song_curves200_rate, song_curves200_frames); }\n\treturn 0.0;\n}\nhighp float songSelfcheckRow3(int x) {\n\tif (x < 120) return songSpectrum(song_spectrum, x, song_time, song_spectrum_rate, song_spectrum_frames);\n\tif (x < 240) return texelFetch(song_bands, ivec2(x - 120, 0), 0).r;\n\tif (x < 247) { int j = x - 240; int b = j == 6 ? 119 : j * 20;\n\t\treturn songSpectrum(song_spectrum200, b, song_time, song_spectrum200_rate, song_spectrum200_frames); }\n\treturn 0.0;\n}\nhighp float songSelfcheck(ivec2 p) {\n\tif (p.y == 0) return songSelfcheckRow0(p.x);\n\tif (p.y == 1) return songSelfcheckRow1(p.x);\n\tif (p.y == 2) return songSelfcheckRow2(p.x);\n\treturn songSelfcheckRow3(p.x);\n}\n",
+ "selfcheck_harness": "compose: '#version 300 es' (phone) or '#version 330' (desktop) + 'precision highp float; precision highp int;' + helper_glsl + selfcheck_body_glsl + 'out vec4 o; void main(){ o = vec4(songSelfcheck(ivec2(gl_FragCoord.xy))); }' rendered into a 256x4 r32f target; read back row-major (index y*256 + x)",
+ "selfcheck_layout": [
+  {
+   "u": "song_cached"
+  },
+  {
+   "u": "song_playing"
+  },
+  {
+   "u": "song_jumps"
+  },
+  {
+   "u": "song_time"
+  },
+  {
+   "u": "song_duration"
+  },
+  {
+   "u": "song_phase"
+  },
+  {
+   "u": "song_tempo"
+  },
+  {
+   "u": "song_tempo_usual"
+  },
+  {
+   "u": "song_beat"
+  },
+  {
+   "u": "song_beat_phase"
+  },
+  {
+   "u": "song_beat_length"
+  },
+  {
+   "u": "song_beat_strength"
+  },
+  {
+   "u": "song_beat_prob"
+  },
+  {
+   "u": "song_drums_presence"
+  },
+  {
+   "u": "song_beat_known"
+  },
+  {
+   "u": "song_bar"
+  },
+  {
+   "u": "song_bar_phase"
+  },
+  {
+   "u": "song_bar_length"
+  },
+  {
+   "u": "song_bar_length_beats"
+  },
+  {
+   "u": "song_bar_since"
+  },
+  {
+   "u": "song_bar_since_beats"
+  },
+  {
+   "u": "song_bar_in"
+  },
+  {
+   "u": "song_bar_in_beats"
+  },
+  {
+   "u": "song_bar_regular"
+  },
+  {
+   "u": "song_bar_complete"
+  },
+  {
+   "u": "song_bar_strength"
+  },
+  {
+   "u": "song_bar_prob"
+  },
+  {
+   "u": "song_bar_tension"
+  },
+  {
+   "u": "song_bar_novelty"
+  },
+  {
+   "u": "song_bar_low"
+  },
+  {
+   "u": "song_bar_known"
+  },
+  {
+   "u": "song_meter"
+  },
+  {
+   "u": "song_meter_usual"
+  },
+  {
+   "u": "song_meter_next"
+  },
+  {
+   "u": "song_meter_in"
+  },
+  {
+   "u": "song_meter_known"
+  },
+  {
+   "u": "song_section"
+  },
+  {
+   "u": "song_section_repeat"
+  },
+  {
+   "u": "song_section_first"
+  },
+  {
+   "u": "song_section_occurrence"
+  },
+  {
+   "u": "song_section_since"
+  },
+  {
+   "u": "song_section_in"
+  },
+  {
+   "u": "song_section_length"
+  },
+  {
+   "u": "song_section_in_beats"
+  },
+  {
+   "u": "song_section_phase"
+  },
+  {
+   "u": "song_section_energy"
+  },
+  {
+   "u": "song_section_weight"
+  },
+  {
+   "u": "song_section_density"
+  },
+  {
+   "u": "song_section_brightness"
+  },
+  {
+   "u": "song_section_pulse"
+  },
+  {
+   "u": "song_section_voice"
+  },
+  {
+   "u": "song_section_tension"
+  },
+  {
+   "u": "song_section_impact"
+  },
+  {
+   "u": "song_section_next_energy"
+  },
+  {
+   "u": "song_section_next_weight"
+  },
+  {
+   "u": "song_section_next_density"
+  },
+  {
+   "u": "song_section_next_brightness"
+  },
+  {
+   "u": "song_section_next_pulse"
+  },
+  {
+   "u": "song_section_next_voice"
+  },
+  {
+   "u": "song_section_next_tension"
+  },
+  {
+   "u": "song_section_next_impact"
+  },
+  {
+   "u": "song_section_next_repeat"
+  },
+  {
+   "u": "song_section_next_first"
+  },
+  {
+   "u": "song_section_drums_share"
+  },
+  {
+   "u": "song_section_bass_share"
+  },
+  {
+   "u": "song_section_guitar_share"
+  },
+  {
+   "u": "song_section_piano_share"
+  },
+  {
+   "u": "song_section_vocals_share"
+  },
+  {
+   "u": "song_section_other_share"
+  },
+  {
+   "u": "song_section_next_drums_share"
+  },
+  {
+   "u": "song_section_next_bass_share"
+  },
+  {
+   "u": "song_section_next_guitar_share"
+  },
+  {
+   "u": "song_section_next_piano_share"
+  },
+  {
+   "u": "song_section_next_vocals_share"
+  },
+  {
+   "u": "song_section_next_other_share"
+  },
+  {
+   "u": "song_section_known"
+  },
+  {
+   "u": "song_chord_root"
+  },
+  {
+   "u": "song_chord_quality"
+  },
+  {
+   "u": "song_chord_fit"
+  },
+  {
+   "u": "song_chord_since"
+  },
+  {
+   "u": "song_chord_in"
+  },
+  {
+   "u": "song_chord_next_root"
+  },
+  {
+   "u": "song_chord_next_quality"
+  },
+  {
+   "u": "song_chord_known"
+  },
+  {
+   "u": "song_key_root"
+  },
+  {
+   "u": "song_key_quality"
+  },
+  {
+   "u": "song_key_known"
+  },
+  {
+   "u": "song_chroma",
+   "i": 0
+  },
+  {
+   "u": "song_chroma",
+   "i": 1
+  },
+  {
+   "u": "song_chroma",
+   "i": 2
+  },
+  {
+   "u": "song_chroma",
+   "i": 3
+  },
+  {
+   "u": "song_chroma",
+   "i": 4
+  },
+  {
+   "u": "song_chroma",
+   "i": 5
+  },
+  {
+   "u": "song_chroma",
+   "i": 6
+  },
+  {
+   "u": "song_chroma",
+   "i": 7
+  },
+  {
+   "u": "song_chroma",
+   "i": 8
+  },
+  {
+   "u": "song_chroma",
+   "i": 9
+  },
+  {
+   "u": "song_chroma",
+   "i": 10
+  },
+  {
+   "u": "song_chroma",
+   "i": 11
+  },
+  {
+   "u": "song_drop_in"
+  },
+  {
+   "u": "song_drop_since"
+  },
+  {
+   "u": "song_drop_strength"
+  },
+  {
+   "u": "song_drop_kind"
+  },
+  {
+   "u": "song_drop_next_strength"
+  },
+  {
+   "u": "song_drop_next_kind"
+  },
+  {
+   "u": "song_build_on"
+  },
+  {
+   "u": "song_build_phase"
+  },
+  {
+   "u": "song_build_in"
+  },
+  {
+   "u": "song_build_since"
+  },
+  {
+   "u": "song_silence_on"
+  },
+  {
+   "u": "song_silence_phase"
+  },
+  {
+   "u": "song_silence_in"
+  },
+  {
+   "u": "song_silence_since"
+  },
+  {
+   "u": "song_drop_known"
+  },
+  {
+   "u": "song_build_known"
+  },
+  {
+   "u": "song_silence_known"
+  },
+  {
+   "u": "song_kick_in"
+  },
+  {
+   "u": "song_kick_in_beats"
+  },
+  {
+   "u": "song_kick_since"
+  },
+  {
+   "u": "song_kick_since_beats"
+  },
+  {
+   "u": "song_kick_strength"
+  },
+  {
+   "u": "song_kick_known"
+  },
+  {
+   "u": "song_snare_in"
+  },
+  {
+   "u": "song_snare_in_beats"
+  },
+  {
+   "u": "song_snare_since"
+  },
+  {
+   "u": "song_snare_since_beats"
+  },
+  {
+   "u": "song_snare_strength"
+  },
+  {
+   "u": "song_snare_known"
+  },
+  {
+   "u": "song_tom_in"
+  },
+  {
+   "u": "song_tom_in_beats"
+  },
+  {
+   "u": "song_tom_since"
+  },
+  {
+   "u": "song_tom_since_beats"
+  },
+  {
+   "u": "song_tom_strength"
+  },
+  {
+   "u": "song_tom_known"
+  },
+  {
+   "u": "song_hat_in"
+  },
+  {
+   "u": "song_hat_in_beats"
+  },
+  {
+   "u": "song_hat_since"
+  },
+  {
+   "u": "song_hat_since_beats"
+  },
+  {
+   "u": "song_hat_strength"
+  },
+  {
+   "u": "song_hat_known"
+  },
+  {
+   "u": "song_cymbal_in"
+  },
+  {
+   "u": "song_cymbal_in_beats"
+  },
+  {
+   "u": "song_cymbal_since"
+  },
+  {
+   "u": "song_cymbal_since_beats"
+  },
+  {
+   "u": "song_cymbal_strength"
+  },
+  {
+   "u": "song_cymbal_known"
+  },
+  {
+   "u": "song_drums_level"
+  },
+  {
+   "u": "song_drums_level_fast"
+  },
+  {
+   "u": "song_drums_level_slow"
+  },
+  {
+   "u": "song_drums_share"
+  },
+  {
+   "u": "song_drums_known"
+  },
+  {
+   "u": "song_bass_in"
+  },
+  {
+   "u": "song_bass_since"
+  },
+  {
+   "u": "song_bass_strength"
+  },
+  {
+   "u": "song_bass_pitch"
+  },
+  {
+   "u": "song_bass_notes"
+  },
+  {
+   "u": "song_bass_level"
+  },
+  {
+   "u": "song_bass_level_fast"
+  },
+  {
+   "u": "song_bass_level_slow"
+  },
+  {
+   "u": "song_bass_share"
+  },
+  {
+   "u": "song_bass_known"
+  },
+  {
+   "u": "song_guitar_in"
+  },
+  {
+   "u": "song_guitar_since"
+  },
+  {
+   "u": "song_guitar_strength"
+  },
+  {
+   "u": "song_guitar_pitch"
+  },
+  {
+   "u": "song_guitar_notes"
+  },
+  {
+   "u": "song_guitar_level"
+  },
+  {
+   "u": "song_guitar_level_fast"
+  },
+  {
+   "u": "song_guitar_level_slow"
+  },
+  {
+   "u": "song_guitar_share"
+  },
+  {
+   "u": "song_guitar_known"
+  },
+  {
+   "u": "song_piano_in"
+  },
+  {
+   "u": "song_piano_since"
+  },
+  {
+   "u": "song_piano_strength"
+  },
+  {
+   "u": "song_piano_pitch"
+  },
+  {
+   "u": "song_piano_notes"
+  },
+  {
+   "u": "song_piano_level"
+  },
+  {
+   "u": "song_piano_level_fast"
+  },
+  {
+   "u": "song_piano_level_slow"
+  },
+  {
+   "u": "song_piano_share"
+  },
+  {
+   "u": "song_piano_known"
+  },
+  {
+   "u": "song_vocals_in"
+  },
+  {
+   "u": "song_vocals_since"
+  },
+  {
+   "u": "song_vocals_strength"
+  },
+  {
+   "u": "song_vocals_pitch"
+  },
+  {
+   "u": "song_vocals_notes"
+  },
+  {
+   "u": "song_vocals_level"
+  },
+  {
+   "u": "song_vocals_level_fast"
+  },
+  {
+   "u": "song_vocals_level_slow"
+  },
+  {
+   "u": "song_vocals_share"
+  },
+  {
+   "u": "song_vocals_known"
+  },
+  {
+   "u": "song_other_in"
+  },
+  {
+   "u": "song_other_since"
+  },
+  {
+   "u": "song_other_strength"
+  },
+  {
+   "u": "song_other_pitch"
+  },
+  {
+   "u": "song_other_notes"
+  },
+  {
+   "u": "song_other_level"
+  },
+  {
+   "u": "song_other_level_fast"
+  },
+  {
+   "u": "song_other_level_slow"
+  },
+  {
+   "u": "song_other_share"
+  },
+  {
+   "u": "song_other_known"
+  },
+  {
+   "u": "song_mix_level"
+  },
+  {
+   "u": "song_mix_level_fast"
+  },
+  {
+   "u": "song_mix_level_slow"
+  },
+  {
+   "u": "song_mix_energy"
+  },
+  {
+   "u": "song_mix_weight"
+  },
+  {
+   "u": "song_mix_density"
+  },
+  {
+   "u": "song_mix_brightness"
+  },
+  {
+   "u": "song_mix_pulse"
+  },
+  {
+   "u": "song_mix_voice"
+  },
+  {
+   "u": "song_mix_known"
+  },
+  {
+   "u": "song_cursor",
+   "i": 0
+  },
+  {
+   "u": "song_cursor",
+   "i": 1
+  },
+  {
+   "u": "song_cursor",
+   "i": 2
+  },
+  {
+   "u": "song_cursor",
+   "i": 3
+  },
+  {
+   "u": "song_cursor",
+   "i": 4
+  },
+  {
+   "u": "song_cursor",
+   "i": 5
+  },
+  {
+   "u": "song_cursor",
+   "i": 6
+  },
+  {
+   "u": "song_cursor",
+   "i": 7
+  },
+  {
+   "u": "song_cursor",
+   "i": 8
+  },
+  {
+   "u": "song_cursor",
+   "i": 9
+  },
+  {
+   "u": "song_cursor",
+   "i": 10
+  },
+  {
+   "u": "song_cursor",
+   "i": 11
+  },
+  {
+   "u": "song_cursor",
+   "i": 12
+  },
+  {
+   "u": "song_cursor",
+   "i": 13
+  },
+  {
+   "u": "song_cursor",
+   "i": 14
+  },
+  {
+   "u": "song_cursor",
+   "i": 15
+  },
+  {
+   "u": "song_cursor",
+   "i": 16
+  },
+  {
+   "u": "song_cursor",
+   "i": 17
+  },
+  {
+   "u": "song_sounding",
+   "i": 0
+  },
+  {
+   "u": "song_sounding",
+   "i": 1
+  },
+  {
+   "u": "song_sounding",
+   "i": 2
+  },
+  {
+   "u": "song_sounding",
+   "i": 3
+  },
+  {
+   "u": "song_sounding",
+   "i": 4
+  },
+  {
+   "u": "song_curves_rate"
+  },
+  {
+   "u": "song_curves_frames"
+  },
+  {
+   "u": "song_spectrum_rate"
+  },
+  {
+   "u": "song_spectrum_frames"
+  },
+  {
+   "u": "song_curves200_frames"
+  },
+  {
+   "u": "song_spectrum200_frames"
+  },
+  {
+   "u": "song_curves200_rate"
+  },
+  {
+   "u": "song_spectrum200_rate"
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "dir": 0,
+   "c": 0
+  },
+  {
+   "dir": 0,
+   "c": 1
+  },
+  {
+   "dir": 0,
+   "c": 2
+  },
+  {
+   "dir": 0,
+   "c": 3
+  },
+  {
+   "dir": 1,
+   "c": 0
+  },
+  {
+   "dir": 1,
+   "c": 1
+  },
+  {
+   "dir": 1,
+   "c": 2
+  },
+  {
+   "dir": 1,
+   "c": 3
+  },
+  {
+   "dir": 2,
+   "c": 0
+  },
+  {
+   "dir": 2,
+   "c": 1
+  },
+  {
+   "dir": 2,
+   "c": 2
+  },
+  {
+   "dir": 2,
+   "c": 3
+  },
+  {
+   "dir": 3,
+   "c": 0
+  },
+  {
+   "dir": 3,
+   "c": 1
+  },
+  {
+   "dir": 3,
+   "c": 2
+  },
+  {
+   "dir": 3,
+   "c": 3
+  },
+  {
+   "dir": 4,
+   "c": 0
+  },
+  {
+   "dir": 4,
+   "c": 1
+  },
+  {
+   "dir": 4,
+   "c": 2
+  },
+  {
+   "dir": 4,
+   "c": 3
+  },
+  {
+   "dir": 5,
+   "c": 0
+  },
+  {
+   "dir": 5,
+   "c": 1
+  },
+  {
+   "dir": 5,
+   "c": 2
+  },
+  {
+   "dir": 5,
+   "c": 3
+  },
+  {
+   "dir": 6,
+   "c": 0
+  },
+  {
+   "dir": 6,
+   "c": 1
+  },
+  {
+   "dir": 6,
+   "c": 2
+  },
+  {
+   "dir": 6,
+   "c": 3
+  },
+  {
+   "dir": 7,
+   "c": 0
+  },
+  {
+   "dir": 7,
+   "c": 1
+  },
+  {
+   "dir": 7,
+   "c": 2
+  },
+  {
+   "dir": 7,
+   "c": 3
+  },
+  {
+   "dir": 8,
+   "c": 0
+  },
+  {
+   "dir": 8,
+   "c": 1
+  },
+  {
+   "dir": 8,
+   "c": 2
+  },
+  {
+   "dir": 8,
+   "c": 3
+  },
+  {
+   "dir": 9,
+   "c": 0
+  },
+  {
+   "dir": 9,
+   "c": 1
+  },
+  {
+   "dir": 9,
+   "c": 2
+  },
+  {
+   "dir": 9,
+   "c": 3
+  },
+  {
+   "dir": 10,
+   "c": 0
+  },
+  {
+   "dir": 10,
+   "c": 1
+  },
+  {
+   "dir": 10,
+   "c": 2
+  },
+  {
+   "dir": 10,
+   "c": 3
+  },
+  {
+   "dir": 11,
+   "c": 0
+  },
+  {
+   "dir": 11,
+   "c": 1
+  },
+  {
+   "dir": 11,
+   "c": 2
+  },
+  {
+   "dir": 11,
+   "c": 3
+  },
+  {
+   "dir": 12,
+   "c": 0
+  },
+  {
+   "dir": 12,
+   "c": 1
+  },
+  {
+   "dir": 12,
+   "c": 2
+  },
+  {
+   "dir": 12,
+   "c": 3
+  },
+  {
+   "dir": 13,
+   "c": 0
+  },
+  {
+   "dir": 13,
+   "c": 1
+  },
+  {
+   "dir": 13,
+   "c": 2
+  },
+  {
+   "dir": 13,
+   "c": 3
+  },
+  {
+   "dir": 14,
+   "c": 0
+  },
+  {
+   "dir": 14,
+   "c": 1
+  },
+  {
+   "dir": 14,
+   "c": 2
+  },
+  {
+   "dir": 14,
+   "c": 3
+  },
+  {
+   "dir": 15,
+   "c": 0
+  },
+  {
+   "dir": 15,
+   "c": 1
+  },
+  {
+   "dir": 15,
+   "c": 2
+  },
+  {
+   "dir": 15,
+   "c": 3
+  },
+  {
+   "dir": 16,
+   "c": 0
+  },
+  {
+   "dir": 16,
+   "c": 1
+  },
+  {
+   "dir": 16,
+   "c": 2
+  },
+  {
+   "dir": 16,
+   "c": 3
+  },
+  {
+   "dir": 17,
+   "c": 0
+  },
+  {
+   "dir": 17,
+   "c": 1
+  },
+  {
+   "dir": 17,
+   "c": 2
+  },
+  {
+   "dir": 17,
+   "c": 3
+  },
+  {
+   "dir": 18,
+   "c": 0
+  },
+  {
+   "dir": 18,
+   "c": 1
+  },
+  {
+   "dir": 18,
+   "c": 2
+  },
+  {
+   "dir": 18,
+   "c": 3
+  },
+  {
+   "item": 0,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 0,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 0,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 0,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 0,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 0,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 0,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 0,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 1,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 1,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 1,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 1,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 1,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 1,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 1,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 1,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 2,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 2,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 2,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 2,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 2,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 2,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 2,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 2,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 3,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 3,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 3,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 3,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 3,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 3,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 3,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 3,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 4,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 4,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 4,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 4,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 4,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 4,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 4,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 4,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 5,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 5,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 5,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 5,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 5,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 5,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 5,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 5,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 6,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 6,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 6,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 6,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 6,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 6,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 6,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 6,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 7,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 7,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 7,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 7,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 7,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 7,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 7,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 7,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 8,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 8,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 8,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 8,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 8,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 8,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 8,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 8,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 9,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 9,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 9,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 9,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 9,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 9,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 9,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 9,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 10,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 10,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 10,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 10,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 10,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 10,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 10,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 10,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 11,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 11,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 11,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 11,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 11,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 11,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 11,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 11,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 12,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 12,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 12,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 12,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 12,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 12,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 12,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 12,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 13,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 13,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 13,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 13,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 13,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 13,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 13,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 13,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 14,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 14,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 14,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 14,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 14,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 14,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 14,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 14,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 15,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 15,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 15,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 15,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 15,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 15,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 15,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 15,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 16,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 16,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 16,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 16,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 16,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 16,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 16,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 16,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 17,
+   "rel": -1,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 17,
+   "rel": -1,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 17,
+   "rel": -1,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 17,
+   "rel": -1,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 17,
+   "rel": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 17,
+   "rel": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 17,
+   "rel": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 17,
+   "rel": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 5,
+   "rel": -1,
+   "k": 1,
+   "c": 0
+  },
+  {
+   "item": 5,
+   "rel": -1,
+   "k": 1,
+   "c": 1
+  },
+  {
+   "item": 5,
+   "rel": -1,
+   "k": 1,
+   "c": 2
+  },
+  {
+   "item": 5,
+   "rel": -1,
+   "k": 1,
+   "c": 3
+  },
+  {
+   "item": 6,
+   "rel": -1,
+   "k": 1,
+   "c": 0
+  },
+  {
+   "item": 6,
+   "rel": -1,
+   "k": 1,
+   "c": 1
+  },
+  {
+   "item": 6,
+   "rel": -1,
+   "k": 1,
+   "c": 2
+  },
+  {
+   "item": 6,
+   "rel": -1,
+   "k": 1,
+   "c": 3
+  },
+  {
+   "item": 7,
+   "rel": -1,
+   "k": 1,
+   "c": 0
+  },
+  {
+   "item": 7,
+   "rel": -1,
+   "k": 1,
+   "c": 1
+  },
+  {
+   "item": 7,
+   "rel": -1,
+   "k": 1,
+   "c": 2
+  },
+  {
+   "item": 7,
+   "rel": -1,
+   "k": 1,
+   "c": 3
+  },
+  {
+   "item": 8,
+   "rel": -1,
+   "k": 1,
+   "c": 0
+  },
+  {
+   "item": 8,
+   "rel": -1,
+   "k": 1,
+   "c": 1
+  },
+  {
+   "item": 8,
+   "rel": -1,
+   "k": 1,
+   "c": 2
+  },
+  {
+   "item": 8,
+   "rel": -1,
+   "k": 1,
+   "c": 3
+  },
+  {
+   "item": 9,
+   "rel": -1,
+   "k": 1,
+   "c": 0
+  },
+  {
+   "item": 9,
+   "rel": -1,
+   "k": 1,
+   "c": 1
+  },
+  {
+   "item": 9,
+   "rel": -1,
+   "k": 1,
+   "c": 2
+  },
+  {
+   "item": 9,
+   "rel": -1,
+   "k": 1,
+   "c": 3
+  },
+  {
+   "item": 18,
+   "abs": 0,
+   "k": 0,
+   "c": 0
+  },
+  {
+   "item": 18,
+   "abs": 0,
+   "k": 0,
+   "c": 1
+  },
+  {
+   "item": 18,
+   "abs": 0,
+   "k": 0,
+   "c": 2
+  },
+  {
+   "item": 18,
+   "abs": 0,
+   "k": 0,
+   "c": 3
+  },
+  {
+   "item": 18,
+   "abs": 0,
+   "k": 1,
+   "c": 0
+  },
+  {
+   "item": 18,
+   "abs": 0,
+   "k": 1,
+   "c": 1
+  },
+  {
+   "item": 18,
+   "abs": 0,
+   "k": 1,
+   "c": 2
+  },
+  {
+   "item": 18,
+   "abs": 0,
+   "k": 1,
+   "c": 3
+  },
+  {
+   "item": 18,
+   "abs": 0,
+   "k": 2,
+   "c": 0
+  },
+  {
+   "item": 18,
+   "abs": 0,
+   "k": 2,
+   "c": 1
+  },
+  {
+   "item": 18,
+   "abs": 0,
+   "k": 2,
+   "c": 2
+  },
+  {
+   "item": 18,
+   "abs": 0,
+   "k": 2,
+   "c": 3
+  },
+  {
+   "item": 18,
+   "abs": 0,
+   "k": 3,
+   "c": 0
+  },
+  {
+   "item": 18,
+   "abs": 0,
+   "k": 3,
+   "c": 1
+  },
+  {
+   "item": 18,
+   "abs": 0,
+   "k": 3,
+   "c": 2
+  },
+  {
+   "item": 18,
+   "abs": 0,
+   "k": 3,
+   "c": 3
+  },
+  {
+   "curve": 0,
+   "dt": 0.0
+  },
+  {
+   "curve": 1,
+   "dt": 0.0
+  },
+  {
+   "curve": 2,
+   "dt": 0.0
+  },
+  {
+   "curve": 3,
+   "dt": 0.0
+  },
+  {
+   "curve": 4,
+   "dt": 0.0
+  },
+  {
+   "curve": 5,
+   "dt": 0.0
+  },
+  {
+   "curve": 6,
+   "dt": 0.0
+  },
+  {
+   "curve": 7,
+   "dt": 0.0
+  },
+  {
+   "curve": 8,
+   "dt": 0.0
+  },
+  {
+   "curve": 9,
+   "dt": 0.0
+  },
+  {
+   "curve": 10,
+   "dt": 0.0
+  },
+  {
+   "curve": 11,
+   "dt": 0.0
+  },
+  {
+   "curve": 12,
+   "dt": 0.0
+  },
+  {
+   "curve": 13,
+   "dt": 0.0
+  },
+  {
+   "curve": 14,
+   "dt": 0.0
+  },
+  {
+   "curve": 15,
+   "dt": 0.0
+  },
+  {
+   "curve": 16,
+   "dt": 0.0
+  },
+  {
+   "curve": 17,
+   "dt": 0.0
+  },
+  {
+   "curve": 18,
+   "dt": 0.0
+  },
+  {
+   "curve": 19,
+   "dt": 0.0
+  },
+  {
+   "curve": 20,
+   "dt": 0.0
+  },
+  {
+   "curve": 21,
+   "dt": 0.0
+  },
+  {
+   "curve": 22,
+   "dt": 0.0
+  },
+  {
+   "curve": 23,
+   "dt": 0.0
+  },
+  {
+   "curve": 24,
+   "dt": 0.0
+  },
+  {
+   "curve": 25,
+   "dt": 0.0
+  },
+  {
+   "curve": 26,
+   "dt": 0.0
+  },
+  {
+   "curve": 27,
+   "dt": 0.0
+  },
+  {
+   "curve": 28,
+   "dt": 0.0
+  },
+  {
+   "curve": 29,
+   "dt": 0.0
+  },
+  {
+   "curve": 30,
+   "dt": 0.0
+  },
+  {
+   "curve": 31,
+   "dt": 0.0
+  },
+  {
+   "curve": 32,
+   "dt": 0.0
+  },
+  {
+   "curve": 33,
+   "dt": 0.0
+  },
+  {
+   "curve": 34,
+   "dt": 0.0
+  },
+  {
+   "curve": 35,
+   "dt": 0.0
+  },
+  {
+   "curve": 36,
+   "dt": 0.0
+  },
+  {
+   "curve": 37,
+   "dt": 0.0
+  },
+  {
+   "curve": 38,
+   "dt": 0.0
+  },
+  {
+   "curve": 39,
+   "dt": 0.0
+  },
+  {
+   "curve": 40,
+   "dt": 0.0
+  },
+  {
+   "curve": 41,
+   "dt": 0.0
+  },
+  {
+   "curve": 42,
+   "dt": 0.0
+  },
+  {
+   "curve": 43,
+   "dt": 0.0
+  },
+  {
+   "curve": 44,
+   "dt": 0.0
+  },
+  {
+   "curve": 45,
+   "dt": 0.0
+  },
+  {
+   "curve": 46,
+   "dt": 0.0
+  },
+  {
+   "curve": 47,
+   "dt": 0.0
+  },
+  {
+   "curve": 0,
+   "dt": -1.0
+  },
+  {
+   "curve": 1,
+   "dt": -1.0
+  },
+  {
+   "curve": 2,
+   "dt": -1.0
+  },
+  {
+   "curve": 3,
+   "dt": -1.0
+  },
+  {
+   "curve": 4,
+   "dt": -1.0
+  },
+  {
+   "curve": 5,
+   "dt": -1.0
+  },
+  {
+   "curve": 6,
+   "dt": -1.0
+  },
+  {
+   "curve": 7,
+   "dt": -1.0
+  },
+  {
+   "curve": 8,
+   "dt": -1.0
+  },
+  {
+   "curve": 9,
+   "dt": -1.0
+  },
+  {
+   "curve": 10,
+   "dt": -1.0
+  },
+  {
+   "curve": 11,
+   "dt": -1.0
+  },
+  {
+   "curve": 12,
+   "dt": -1.0
+  },
+  {
+   "curve": 13,
+   "dt": -1.0
+  },
+  {
+   "curve": 14,
+   "dt": -1.0
+  },
+  {
+   "curve": 15,
+   "dt": -1.0
+  },
+  {
+   "curve": 16,
+   "dt": -1.0
+  },
+  {
+   "curve": 17,
+   "dt": -1.0
+  },
+  {
+   "curve": 18,
+   "dt": -1.0
+  },
+  {
+   "curve": 19,
+   "dt": -1.0
+  },
+  {
+   "curve": 20,
+   "dt": -1.0
+  },
+  {
+   "curve": 21,
+   "dt": -1.0
+  },
+  {
+   "curve": 22,
+   "dt": -1.0
+  },
+  {
+   "curve": 23,
+   "dt": -1.0
+  },
+  {
+   "curve": 24,
+   "dt": -1.0
+  },
+  {
+   "curve": 25,
+   "dt": -1.0
+  },
+  {
+   "curve": 26,
+   "dt": -1.0
+  },
+  {
+   "curve": 27,
+   "dt": -1.0
+  },
+  {
+   "curve": 28,
+   "dt": -1.0
+  },
+  {
+   "curve": 29,
+   "dt": -1.0
+  },
+  {
+   "curve": 30,
+   "dt": -1.0
+  },
+  {
+   "curve": 31,
+   "dt": -1.0
+  },
+  {
+   "curve": 32,
+   "dt": -1.0
+  },
+  {
+   "curve": 33,
+   "dt": -1.0
+  },
+  {
+   "curve": 34,
+   "dt": -1.0
+  },
+  {
+   "curve": 35,
+   "dt": -1.0
+  },
+  {
+   "curve": 36,
+   "dt": -1.0
+  },
+  {
+   "curve": 37,
+   "dt": -1.0
+  },
+  {
+   "curve": 38,
+   "dt": -1.0
+  },
+  {
+   "curve": 39,
+   "dt": -1.0
+  },
+  {
+   "curve": 40,
+   "dt": -1.0
+  },
+  {
+   "curve": 41,
+   "dt": -1.0
+  },
+  {
+   "curve": 42,
+   "dt": -1.0
+  },
+  {
+   "curve": 43,
+   "dt": -1.0
+  },
+  {
+   "curve": 44,
+   "dt": -1.0
+  },
+  {
+   "curve": 45,
+   "dt": -1.0
+  },
+  {
+   "curve": 46,
+   "dt": -1.0
+  },
+  {
+   "curve": 47,
+   "dt": -1.0
+  },
+  {
+   "curve": 0,
+   "dt": 1.0
+  },
+  {
+   "curve": 1,
+   "dt": 1.0
+  },
+  {
+   "curve": 2,
+   "dt": 1.0
+  },
+  {
+   "curve": 3,
+   "dt": 1.0
+  },
+  {
+   "curve": 4,
+   "dt": 1.0
+  },
+  {
+   "curve": 5,
+   "dt": 1.0
+  },
+  {
+   "curve": 6,
+   "dt": 1.0
+  },
+  {
+   "curve": 7,
+   "dt": 1.0
+  },
+  {
+   "curve": 8,
+   "dt": 1.0
+  },
+  {
+   "curve": 9,
+   "dt": 1.0
+  },
+  {
+   "curve": 10,
+   "dt": 1.0
+  },
+  {
+   "curve": 11,
+   "dt": 1.0
+  },
+  {
+   "curve": 12,
+   "dt": 1.0
+  },
+  {
+   "curve": 13,
+   "dt": 1.0
+  },
+  {
+   "curve": 14,
+   "dt": 1.0
+  },
+  {
+   "curve": 15,
+   "dt": 1.0
+  },
+  {
+   "curve": 16,
+   "dt": 1.0
+  },
+  {
+   "curve": 17,
+   "dt": 1.0
+  },
+  {
+   "curve": 18,
+   "dt": 1.0
+  },
+  {
+   "curve": 19,
+   "dt": 1.0
+  },
+  {
+   "curve": 20,
+   "dt": 1.0
+  },
+  {
+   "curve": 21,
+   "dt": 1.0
+  },
+  {
+   "curve": 22,
+   "dt": 1.0
+  },
+  {
+   "curve": 23,
+   "dt": 1.0
+  },
+  {
+   "curve": 24,
+   "dt": 1.0
+  },
+  {
+   "curve": 25,
+   "dt": 1.0
+  },
+  {
+   "curve": 26,
+   "dt": 1.0
+  },
+  {
+   "curve": 27,
+   "dt": 1.0
+  },
+  {
+   "curve": 28,
+   "dt": 1.0
+  },
+  {
+   "curve": 29,
+   "dt": 1.0
+  },
+  {
+   "curve": 30,
+   "dt": 1.0
+  },
+  {
+   "curve": 31,
+   "dt": 1.0
+  },
+  {
+   "curve": 32,
+   "dt": 1.0
+  },
+  {
+   "curve": 33,
+   "dt": 1.0
+  },
+  {
+   "curve": 34,
+   "dt": 1.0
+  },
+  {
+   "curve": 35,
+   "dt": 1.0
+  },
+  {
+   "curve": 36,
+   "dt": 1.0
+  },
+  {
+   "curve": 37,
+   "dt": 1.0
+  },
+  {
+   "curve": 38,
+   "dt": 1.0
+  },
+  {
+   "curve": 39,
+   "dt": 1.0
+  },
+  {
+   "curve": 40,
+   "dt": 1.0
+  },
+  {
+   "curve": 41,
+   "dt": 1.0
+  },
+  {
+   "curve": 42,
+   "dt": 1.0
+  },
+  {
+   "curve": 43,
+   "dt": 1.0
+  },
+  {
+   "curve": 44,
+   "dt": 1.0
+  },
+  {
+   "curve": 45,
+   "dt": 1.0
+  },
+  {
+   "curve": 46,
+   "dt": 1.0
+  },
+  {
+   "curve": 47,
+   "dt": 1.0
+  },
+  {
+   "curve200": 0,
+   "dt": 0.0
+  },
+  {
+   "curve200": 1,
+   "dt": 0.0
+  },
+  {
+   "curve200": 2,
+   "dt": 0.0
+  },
+  {
+   "curve200": 0,
+   "dt": 0.5
+  },
+  {
+   "curve200": 1,
+   "dt": 0.5
+  },
+  {
+   "curve200": 2,
+   "dt": 0.5
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "spectrum": 0,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 1,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 2,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 3,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 4,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 5,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 6,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 7,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 8,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 9,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 10,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 11,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 12,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 13,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 14,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 15,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 16,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 17,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 18,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 19,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 20,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 21,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 22,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 23,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 24,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 25,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 26,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 27,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 28,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 29,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 30,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 31,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 32,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 33,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 34,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 35,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 36,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 37,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 38,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 39,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 40,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 41,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 42,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 43,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 44,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 45,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 46,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 47,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 48,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 49,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 50,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 51,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 52,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 53,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 54,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 55,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 56,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 57,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 58,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 59,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 60,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 61,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 62,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 63,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 64,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 65,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 66,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 67,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 68,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 69,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 70,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 71,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 72,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 73,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 74,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 75,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 76,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 77,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 78,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 79,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 80,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 81,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 82,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 83,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 84,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 85,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 86,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 87,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 88,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 89,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 90,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 91,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 92,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 93,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 94,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 95,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 96,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 97,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 98,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 99,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 100,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 101,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 102,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 103,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 104,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 105,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 106,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 107,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 108,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 109,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 110,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 111,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 112,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 113,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 114,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 115,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 116,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 117,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 118,
+   "dt": 0.0
+  },
+  {
+   "spectrum": 119,
+   "dt": 0.0
+  },
+  {
+   "bands": 0
+  },
+  {
+   "bands": 1
+  },
+  {
+   "bands": 2
+  },
+  {
+   "bands": 3
+  },
+  {
+   "bands": 4
+  },
+  {
+   "bands": 5
+  },
+  {
+   "bands": 6
+  },
+  {
+   "bands": 7
+  },
+  {
+   "bands": 8
+  },
+  {
+   "bands": 9
+  },
+  {
+   "bands": 10
+  },
+  {
+   "bands": 11
+  },
+  {
+   "bands": 12
+  },
+  {
+   "bands": 13
+  },
+  {
+   "bands": 14
+  },
+  {
+   "bands": 15
+  },
+  {
+   "bands": 16
+  },
+  {
+   "bands": 17
+  },
+  {
+   "bands": 18
+  },
+  {
+   "bands": 19
+  },
+  {
+   "bands": 20
+  },
+  {
+   "bands": 21
+  },
+  {
+   "bands": 22
+  },
+  {
+   "bands": 23
+  },
+  {
+   "bands": 24
+  },
+  {
+   "bands": 25
+  },
+  {
+   "bands": 26
+  },
+  {
+   "bands": 27
+  },
+  {
+   "bands": 28
+  },
+  {
+   "bands": 29
+  },
+  {
+   "bands": 30
+  },
+  {
+   "bands": 31
+  },
+  {
+   "bands": 32
+  },
+  {
+   "bands": 33
+  },
+  {
+   "bands": 34
+  },
+  {
+   "bands": 35
+  },
+  {
+   "bands": 36
+  },
+  {
+   "bands": 37
+  },
+  {
+   "bands": 38
+  },
+  {
+   "bands": 39
+  },
+  {
+   "bands": 40
+  },
+  {
+   "bands": 41
+  },
+  {
+   "bands": 42
+  },
+  {
+   "bands": 43
+  },
+  {
+   "bands": 44
+  },
+  {
+   "bands": 45
+  },
+  {
+   "bands": 46
+  },
+  {
+   "bands": 47
+  },
+  {
+   "bands": 48
+  },
+  {
+   "bands": 49
+  },
+  {
+   "bands": 50
+  },
+  {
+   "bands": 51
+  },
+  {
+   "bands": 52
+  },
+  {
+   "bands": 53
+  },
+  {
+   "bands": 54
+  },
+  {
+   "bands": 55
+  },
+  {
+   "bands": 56
+  },
+  {
+   "bands": 57
+  },
+  {
+   "bands": 58
+  },
+  {
+   "bands": 59
+  },
+  {
+   "bands": 60
+  },
+  {
+   "bands": 61
+  },
+  {
+   "bands": 62
+  },
+  {
+   "bands": 63
+  },
+  {
+   "bands": 64
+  },
+  {
+   "bands": 65
+  },
+  {
+   "bands": 66
+  },
+  {
+   "bands": 67
+  },
+  {
+   "bands": 68
+  },
+  {
+   "bands": 69
+  },
+  {
+   "bands": 70
+  },
+  {
+   "bands": 71
+  },
+  {
+   "bands": 72
+  },
+  {
+   "bands": 73
+  },
+  {
+   "bands": 74
+  },
+  {
+   "bands": 75
+  },
+  {
+   "bands": 76
+  },
+  {
+   "bands": 77
+  },
+  {
+   "bands": 78
+  },
+  {
+   "bands": 79
+  },
+  {
+   "bands": 80
+  },
+  {
+   "bands": 81
+  },
+  {
+   "bands": 82
+  },
+  {
+   "bands": 83
+  },
+  {
+   "bands": 84
+  },
+  {
+   "bands": 85
+  },
+  {
+   "bands": 86
+  },
+  {
+   "bands": 87
+  },
+  {
+   "bands": 88
+  },
+  {
+   "bands": 89
+  },
+  {
+   "bands": 90
+  },
+  {
+   "bands": 91
+  },
+  {
+   "bands": 92
+  },
+  {
+   "bands": 93
+  },
+  {
+   "bands": 94
+  },
+  {
+   "bands": 95
+  },
+  {
+   "bands": 96
+  },
+  {
+   "bands": 97
+  },
+  {
+   "bands": 98
+  },
+  {
+   "bands": 99
+  },
+  {
+   "bands": 100
+  },
+  {
+   "bands": 101
+  },
+  {
+   "bands": 102
+  },
+  {
+   "bands": 103
+  },
+  {
+   "bands": 104
+  },
+  {
+   "bands": 105
+  },
+  {
+   "bands": 106
+  },
+  {
+   "bands": 107
+  },
+  {
+   "bands": 108
+  },
+  {
+   "bands": 109
+  },
+  {
+   "bands": 110
+  },
+  {
+   "bands": 111
+  },
+  {
+   "bands": 112
+  },
+  {
+   "bands": 113
+  },
+  {
+   "bands": 114
+  },
+  {
+   "bands": 115
+  },
+  {
+   "bands": 116
+  },
+  {
+   "bands": 117
+  },
+  {
+   "bands": 118
+  },
+  {
+   "bands": 119
+  },
+  {
+   "spectrum200": 0,
+   "dt": 0.0
+  },
+  {
+   "spectrum200": 20,
+   "dt": 0.0
+  },
+  {
+   "spectrum200": 40,
+   "dt": 0.0
+  },
+  {
+   "spectrum200": 60,
+   "dt": 0.0
+  },
+  {
+   "spectrum200": 80,
+   "dt": 0.0
+  },
+  {
+   "spectrum200": 100,
+   "dt": 0.0
+  },
+  {
+   "spectrum200": 119,
+   "dt": 0.0
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  },
+  {
+   "zero": true
+  }
+ ]
+}
