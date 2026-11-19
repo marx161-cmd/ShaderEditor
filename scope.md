@@ -789,3 +789,36 @@ closely as two consecutive saves without a load (66.5 % vs 66.3 % within 0.02 at
   header write; ShaderRenderer.setFeed closes a dropped / replaced feed (BeatClock.release()). Brains: orrery reads it
   (v4) and falls back to the blob for v3 apps; the ringbox brain skips the 32 bytes for v4 (both copies patched).
 - Not changed: FEED_EXPORT itself (still every 6 frames for shaders that use it -- the ringbox's cnt/grid).
+
+## 2026-11-19 v136 SONG INPUTS (SONG_INPUT_SPEC.md package P) -- shaders read the per-song cache; beatmaps.json is gone from the app
+- Why: one `song_` name family on desktop + phone (spec in shader-backdrop `SONG_INPUT_SPEC.md`, shared files
+  `song_input/`); and the 63 MB `beatmaps.json` crash-looped v135 with an OutOfMemoryError (00:46 and 05:01).
+- ONE path now: the beat clock, `u_ms_*` and `song_*` all come from the playing song's own v2 pack
+  (`~/.shader/features_v2/<stem>.npz`), found through the small index `~/.shader/song_index.json` (2.65 MB, 7,151
+  rows: id, artist, title, keys, duration_s, bpm, pack, pack_bytes, pack_created, pack_song_id; written by
+  `beatmaps-sync-pixel --song-index`) by what the player reports (title / artist+title / file-name stem with the
+  duration gate, `yt:<media id>`, the go signal's key). Identity check before a pack is used (bytes, created,
+  song_id; mismatch = `SongInput stale`, live mode). No pack = live mode. The beatmaps.json loader, its matcher
+  and `MusicState.Song.parse` are REMOVED.
+- Song clock: evaluated once per frame at the presentation instant (presentNs, else now + one vsync); a PAUSED
+  session keeps its song; MediaController.Callback; the go file is stat'ed every 8 ms loop and understands
+  `pause <phone_ms> <pos_s> <key>` (freezes at pos_s; a fresh `go` resumes); per-output offsets
+  `~/.shader/song_offsets.json` (missing key = the old beat_offset_ms.txt value, else 0).
+- GL (`opengl/BuiltinSongUniforms`): opt-in per program by declaration; `song_table` (RGBA32F 2048x160, pack table
+  in one upload; a separate 2048x5 live table in live mode / while loading), `song_curves`, `song_spectrum`,
+  `song_curves200`, `song_spectrum200` (allocated once at cap, <= 1 MB of rows per frame), `song_bands`. Validation
+  (B.2) for single-pass and multipass; a shader with no `song_` WORD does nothing new. Aliases `u_beat_count`,
+  `u_beat_phase`, `u_beat_conf`, `u_beat_bpm`, `u_tbeat`.
+- Live mode: MusicState's group-0 (low band) onsets = the live kick list, strength = rise over the slow level / 20 dB.
+- Debug intents (`receiver.SongDebugReceiver`, need WRITE_SECURE_SETTINGS): `SONG_PROBE`, `SONG_SELFCHECK --es
+  request FILE --es out PREFIX` (own offscreen GL context + own fixed clock, never touches the wallpaper; compare on
+  comrade: pull PREFIX.bin/.txt into `app/build/songin/device.*`, `./gradlew testDebugUnitTest --tests
+  '*SongDeviceReadback*' --rerun`), `SONG_CALIBRATE` (20 s microphone, writes the route's offset).
+- Verified on the Pixel 2026-11-19 05:27 (final build): self-check 163,840/163,840 texels (160 points), 18,432/18,432
+  (scenarios b/d/e), 6,144/6,144 for the song playing by the real clock (comrade's go signal);
+  load probe Hexagons 74 ms, tricot 74 ms, 06 Decay 96 ms, Stromae concert 369 ms, no stale, no OOM; phone ART:
+  CPU point checks 57,760/57,760, validator 14/14. JVM: 24 tests. Record: `docs-songin/device_selfcheck_20261119.txt`.
+- NOT verified on the device: pause / seek of a LOCAL session and the go `pause` line (not triggered on the operator's
+  music), route change, SONG_CALIBRATE (needs the operator: a song + a quiet room), a `song_` shader as the live
+  wallpaper (the self-check uses the same BuiltinSongUniforms + GlDevice code in its own context), live-mode detectors
+  against real music. No shader in ~/shaders was added or changed.

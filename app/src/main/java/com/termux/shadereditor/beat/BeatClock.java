@@ -20,8 +20,6 @@ import android.view.MotionEvent;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -30,7 +28,6 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
-import java.net.URLDecoder;
 import java.nio.ByteOrder;
 import java.nio.MappedByteBuffer;
 
@@ -70,10 +67,6 @@ public final class BeatClock {
 	private static final String HOME = "/data/data/com.termux/files/home";
 	private static final File BANDS = new File(
 			"/data/data/com.termux.jdsp/files/bands.bin");
-	private static final File MAPS = new File(HOME, ".shader/beatmaps.json");
-	// v136: the legacy map file is a fallback ONLY when the song index is missing, and only up to this size
-	// (2026-11-19: a 63 MB beatmaps.json crash-looped the app with an OutOfMemoryError in JSONTokener)
-	private static final long MAPS_MAX_BYTES = 40L << 20;
 	public static final File INDEX = new File(HOME, ".shader/song_index.json");
 	public static final File PACKS = new File(HOME, ".shader/features_v2");
 	private static final File OFFSETS = new File(HOME, ".shader/song_offsets.json");
@@ -99,9 +92,6 @@ public final class BeatClock {
 	private static final double DB_FLOOR = -90.0;
 
 	// beat_session.py gates
-	private static final double FULL_COVERAGE = 0.90;
-	private static final double CONF_MIN = 0.10;
-	private static final double DURATION_TOL_S = 2.0;
 
 	public static final int SOURCE_NONE = 0;
 	public static final int SOURCE_LIVE = 1;
@@ -245,21 +235,13 @@ public final class BeatClock {
 		String title;
 		double durationS;
 		double bpm;
-		double coverage;
-		double confidence = Double.NaN;
-		boolean exactKey; // a file: key matched (no duration check, like yt:/file: on desktop)
-		Set<String> names = new HashSet<>();
-		Set<String> keys = new HashSet<>(); // exact desktop keys (file: ones URL-decoded)
-		double[] beats;
+		double[] beats;          // null until the pack is loaded
 		double medianIv;
 		@Nullable
-		MusicState.Song ms; // the analysis (beatmaps.json version 2 or the v2 pack), null for a plain map
-		@Nullable
-		SongIndex.Entry entry; // v136: the song index row (its pack loads asynchronously)
+		MusicState.Song ms;      // the u_ms_* song, from the pack
+		SongIndex.Entry entry;   // the song index row (its pack loads asynchronously)
 	}
 
-	private List<Track> maps;
-	private long mapsModified;
 	@Nullable
 	private volatile SongIndex index;
 	private long indexModified;
@@ -289,8 +271,6 @@ public final class BeatClock {
 	private double lastSnapT = Double.NaN;
 	private long lastSnapWall;
 	private boolean lastSnapPlaying;
-	// debug fixed clock (intent SONG_DEBUG_CLOCK): a pack + time instead of the player
-	private static volatile SongClock.Snap debugSnap;
 
 	private final BeatTracker tracker = new BeatTracker();
 	private MappedByteBuffer bands;
@@ -314,7 +294,6 @@ public final class BeatClock {
 	private String matchedLabel = "";
 	private PlaybackState playback;
 	private long lastSessionPoll;
-	private double offsetS;
 	private PrintWriter log;
 	private long lastLog;
 	private long lastFrameNanos;
@@ -523,18 +502,15 @@ public final class BeatClock {
 
 	/** The song clock for the renderer (C.1): a snapshot (t0 at wall0 = now, playing, speed). */
 	private void publishSong(long now) {
-		SongClock.Snap dbg = debugSnap;
 		SongClock.Snap snap;
-		if (dbg != null) {
-			snap = dbg;
-		} else if (matched != null && matched.entry != null
-				&& (localPlaying() || (localActive() && !(desktopActive() && !goPaused && goTrack.entry != null)))) {
+		if (matched != null
+				&& (localPlaying() || (localActive() && !(desktopActive() && !goPaused)))) {
 			// a local song that plays wins; a PAUSED local song only while comrade's song is not playing
 			boolean playing = playback.getState() == PlaybackState.STATE_PLAYING;
 			snap = new SongClock.Snap(matched.entry, songPosition() - offsets.seconds(route), now, playing,
 					playing ? playback.getPlaybackSpeed() : 1.0, playback.getLastPositionUpdateTime() > 0, route,
 					"session " + sessionPkg);
-		} else if (desktopActive() && goTrack.entry != null) {
+		} else if (desktopActive()) {
 			double t = goPaused ? goPausePos - offsets.seconds(SongClock.GO_ROUTE)
 					: (System.currentTimeMillis() - goStartMs) / 1000.0 - offsets.seconds(SongClock.GO_ROUTE);
 			snap = new SongClock.Snap(goTrack.entry, t, now, !goPaused, 1.0, true, SongClock.GO_ROUTE, "go");
@@ -568,11 +544,10 @@ public final class BeatClock {
 		}
 	}
 
-	/** The song clock; the debug fixed clock wins at once (not only on the next 8 ms loop). */
+	/** The song clock (C.1): the latest snapshot, refreshed every clock loop. */
 	@NonNull
 	public SongClock.Snap songSnap() {
-		SongClock.Snap dbg = debugSnap;
-		return dbg != null ? dbg : songSnap;
+		return songSnap;
 	}
 
 	public static final double BEAT_WRAP = BeatTracker.BEAT_WRAP;
@@ -599,33 +574,15 @@ public final class BeatClock {
 		return offsets.seconds(routeKey) * 1000.0;
 	}
 
-	/** The song index if loaded (debug intents). */
-	@Nullable
-	public SongIndex index() {
-		return index;
-	}
-
 	/** The playing song's index row, its heard position now (NaN when none) -- for the sim feed etc. */
 	@Nullable
 	public SongIndex.Entry songEntry() {
 		return songSnap.entry;
 	}
 
-	/**
-	 * Debug fixed clock (intent SONG_DEBUG_CLOCK): this pack at t; null = off. running = the clock runs on
-	 * from t; else it stands at t but reports "playing" (speed 0), which is what the vectors' point checks are.
-	 */
-	public static void debugClock(@Nullable SongIndex.Entry e, double t, boolean playing) {
-		debugSnap = e == null ? null
-				: new SongClock.Snap(e, t, System.nanoTime(), true, playing ? 1.0 : 0.0, true, "debug", "debug");
-		SongRuntime.log(e == null ? "SongInput clock debug off"
-				: String.format(Locale.US, "SongInput clock debug %s t=%.3f %s", e.label(), t,
-						playing ? "playing" : "frozen"));
-	}
-
 	/** A matched track whose pack finished loading: its grid + u_ms_* song (SongLoader). */
 	private void fillLoaded(@Nullable Track t) {
-		if (t == null || t.entry == null || t.beats != null) {
+		if (t == null || t.beats != null) {
 			return;
 		}
 		SongLoader l = SongRuntime.loader(context);
@@ -812,11 +769,7 @@ public final class BeatClock {
 
 	private void pollSession() {
 		loadIndexIfChanged();
-		if (index == null) {
-			loadMapsIfChanged();
-		}
 		offsets.refresh(OFFSETS, OFFSET);
-		offsetS = offsets.seconds(route);
 		long now = System.nanoTime();
 		if (routeDirty || now - routeCheckedAt > 5_000_000_000L) {
 			routeDirty = false;
@@ -855,7 +808,7 @@ public final class BeatClock {
 			goPaused = false;
 			goTrack = findByKey(g.key);
 			if (goTrack != null && goDurS <= 0) {
-				goDurS = goTrack.entry != null ? goTrack.entry.durationS : goTrack.beats[goTrack.beats.length - 1];
+				goDurS = goTrack.entry.durationS;
 			}
 			goLabel = "desktop '" + g.key + "' " + (goTrack != null
 					? String.format(Locale.US, "-> analysis %.1f BPM", goTrack.bpm)
@@ -880,31 +833,7 @@ public final class BeatClock {
 
 	@Nullable
 	private Track findByKey(String key) {
-		if (index != null) {
-			return trackFor(index.byKey(key));
-		}
-		if (maps == null) {
-			return null;
-		}
-		String k = normKey(key);
-		for (Track t : maps) {
-			if (t.keys.contains(k)) {
-				return t;
-			}
-		}
-		return null;
-	}
-
-	@NonNull
-	private static String normKey(String key) {
-		if (!key.startsWith("file:")) {
-			return key;
-		}
-		try {
-			return "file:" + URLDecoder.decode(key.substring(5).replace("+", "%2B"), "UTF-8");
-		} catch (Exception e) {
-			return key;
-		}
+		return index == null ? null : trackFor(index.byKey(key));
 	}
 
 	private void pollMediaSession() {
@@ -957,16 +886,11 @@ public final class BeatClock {
 		long durMs = md != null ? md.getLong(MediaMetadata.METADATA_KEY_DURATION) : 0;
 		sessionKey = key;
 		sessionPkg = active.getPackageName();
-		if (index != null) {
-			matched = trackFor(index.match(artist, title, durMs / 1000.0, mediaId));
-		} else {
-			matched = match(artist, title, durMs / 1000.0);
-		}
+		matched = index == null ? null : trackFor(index.match(artist, title, durMs / 1000.0, mediaId));
 		matchedLabel = active.getPackageName() + " '" + artist + " - " + title + "' " +
 				(matched != null
-						? String.format(Locale.US, "-> %s %.1f BPM (%s - %s)",
-								matched.entry != null ? "pack" : "map", matched.bpm, matched.artist, matched.title)
-						: "-> no map, live") +
+						? String.format(Locale.US, "-> pack %.1f BPM (%s - %s)", matched.bpm, matched.artist, matched.title)
+						: "-> no pack, live") +
 				(matched != null && matched.ms != null ? " +analysis" : "");
 		Log.i(TAG, matchedLabel);
 	}
@@ -1007,8 +931,6 @@ public final class BeatClock {
 		t.title = e.title;
 		t.durationS = e.durationS;
 		t.bpm = e.bpm;
-		t.coverage = 1.0;
-		t.exactKey = true;
 		SongLoader l = SongRuntime.loader(context);
 		if (l != null) {
 			l.request(e, 0);
@@ -1026,7 +948,6 @@ public final class BeatClock {
 		try {
 			long t0 = System.nanoTime();
 			index = SongIndex.load(INDEX);
-			maps = null;      // the index replaces the legacy map file
 			SongRuntime.log(String.format(Locale.US, "SongInput index %d tracks %.0f ms", index.entries.size(),
 					(System.nanoTime() - t0) / 1e6));
 			sessionKey = null;   // re-match the playing song against the new index
@@ -1084,138 +1005,6 @@ public final class BeatClock {
 	}
 
 	private boolean routeCallbackSet;
-
-	/** Phone-side matching (scope.md: normalised artist/title, desktop gates). */
-	@Nullable
-	private Track match(String artist, String title, double durationS) {
-		if (maps == null || title.isEmpty()) {
-			return null;
-		}
-		Set<String> want = new HashSet<>();
-		want.add(norm(title));
-		if (!artist.isEmpty()) {
-			want.add(norm(artist + title));
-		}
-		for (Track t : maps) {
-			boolean hit = false;
-			for (String n : want) {
-				if (t.names.contains(n)) {
-					hit = true;
-					break;
-				}
-			}
-			if (!hit) {
-				continue;
-			}
-			if (t.coverage < FULL_COVERAGE) {
-				continue;
-			}
-			if (!Double.isNaN(t.confidence) && t.confidence < CONF_MIN) {
-				continue;
-			}
-			// A fuzzy (meta) match must agree on duration; beat_session.py
-			// compares the grid's span with the track duration.
-			if (!t.exactKey && durationS > 0) {
-				double span = t.beats[t.beats.length - 1];
-				if (Math.abs(durationS - span) > Math.max(DURATION_TOL_S, 0.1 * durationS)) {
-					continue;
-				}
-			}
-			return t;
-		}
-		return null;
-	}
-
-	private void loadMapsIfChanged() {
-		if (!MAPS.exists() || MAPS.lastModified() == mapsModified) {
-			return;
-		}
-		mapsModified = MAPS.lastModified();
-		if (MAPS.length() > MAPS_MAX_BYTES) {
-			Log.w(TAG, "legacy " + MAPS + " is " + MAPS.length() + " B > cap " + MAPS_MAX_BYTES
-					+ ": not parsed (song index missing -> live only)");
-			return;
-		}
-		List<Track> out = new ArrayList<>();
-		try {
-			// One exact-size read (v113): the growing StringBuilder needed a 128 MB char[] for the
-			// 35 MB file and hit an OutOfMemoryError + GC retry on every app start.
-			byte[] raw = new byte[(int) MAPS.length()];
-			try (java.io.DataInputStream in = new java.io.DataInputStream(
-					new java.io.FileInputStream(MAPS))) {
-				in.readFully(raw);
-			}
-			String text = new String(raw, java.nio.charset.StandardCharsets.UTF_8);
-			raw = null;
-			JSONArray tracks = new JSONObject(text).getJSONArray("tracks");
-			for (int i = 0; i < tracks.length(); i++) {
-				JSONObject o = tracks.getJSONObject(i);
-				JSONArray b = o.getJSONArray("beats");
-				if (b.length() < 2) {
-					continue;
-				}
-				Track t = new Track();
-				t.artist = o.optString("artist");
-				t.title = o.optString("title");
-				t.durationS = o.optDouble("duration_s", 0);
-				t.bpm = o.optDouble("bpm", 0);
-				t.coverage = o.optDouble("coverage", 0);
-				t.confidence = o.isNull("confidence") ? Double.NaN : o.optDouble("confidence");
-				t.beats = new double[b.length()];
-				for (int k = 0; k < b.length(); k++) {
-					t.beats[k] = b.getDouble(k);
-				}
-				double[] iv = new double[t.beats.length - 1];
-				for (int k = 0; k < iv.length; k++) {
-					iv[k] = t.beats[k + 1] - t.beats[k];
-				}
-				java.util.Arrays.sort(iv);
-				t.medianIv = iv[iv.length / 2];
-				t.ms = MusicState.Song.parse(o, t.beats);
-				t.names.add(norm(t.title));
-				t.names.add(norm(t.artist + t.title));
-				JSONArray keys = o.optJSONArray("keys");
-				if (keys != null) {
-					for (int k = 0; k < keys.length(); k++) {
-						String key = keys.getString(k);
-						t.keys.add(normKey(key));
-						if (key.startsWith("file:")) {
-							String base = fileBase(key);
-							t.names.add(norm(base));
-							int dash = base.indexOf(" - ");
-							if (dash > 0) {
-								t.names.add(norm(base.substring(dash + 3)));
-							}
-							t.exactKey = true;
-						}
-					}
-				}
-				out.add(t);
-			}
-			maps = out;
-			Log.i(TAG, "loaded " + out.size() + " beat maps");
-		} catch (Exception e) {
-			Log.w(TAG, "cannot load " + MAPS, e);
-		}
-	}
-
-	@NonNull
-	private static String fileBase(String key) {
-		String path = key.substring(5);
-		try {
-			path = URLDecoder.decode(path.replace("+", "%2B"), "UTF-8");
-		} catch (Exception ignored) {
-			// keep encoded
-		}
-		String base = path.substring(path.lastIndexOf('/') + 1);
-		int dot = base.lastIndexOf('.');
-		return dot > 0 ? base.substring(0, dot) : base;
-	}
-
-	@NonNull
-	static String norm(String s) {
-		return s == null ? "" : s.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
-	}
 
 	@NonNull
 	private static String nz(@Nullable String s) {

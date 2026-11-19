@@ -1,13 +1,9 @@
 package com.termux.shadereditor.beat;
 
-import android.util.Base64;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import org.json.JSONArray;
-import org.json.JSONException;
-import org.json.JSONObject;
 
 /**
  * The shared "music state" layer (scope.md 2026-10-11 "shared baseline", step 2):
@@ -67,7 +63,7 @@ public final class MusicState {
 	private static final double ONSET_FAST_TAU = 0.02;
 	private static final double ONSET_SLOW_TAU = 0.25;
 
-	/** One analysed song, from beatmaps.json (version 2 fields). */
+	/** One analysed song, from its v2 pack (fromModel). */
 	static final class Song {
 		double[] beats;
 		double[] downbeats;
@@ -80,48 +76,9 @@ public final class MusicState {
 		byte[][] rel;      // [6][beats] u8, song-relative curve per beat
 		double duration;
 
-		@Nullable
-		static Song parse(@NonNull JSONObject o, double[] beats) {
-			JSONArray secs = o.optJSONArray("sections");
-			JSONObject rel = o.optJSONObject("rel");
-			if (secs == null || secs.length() == 0 || rel == null) {
-				return null;
-			}
-			try {
-				Song s = new Song();
-				s.beats = beats;
-				s.bpb = Math.max(1, o.optInt("beats_per_bar", 4));
-				s.duration = o.optDouble("duration_s", beats[beats.length - 1]);
-				s.downbeats = doubles(o.optJSONArray("downbeats"));
-				s.drops = doubles(o.optJSONArray("drops"));
-				int n = secs.length();
-				s.secStart = new double[n];
-				s.secStartBeat = new double[n];
-				s.secScore = new double[n][8];
-				s.secRepeat = new int[n];
-				for (int i = 0; i < n; i++) {
-					JSONObject sec = secs.getJSONObject(i);
-					s.secStart[i] = sec.getDouble("start_s");
-					s.secStartBeat[i] = sec.getDouble("start_beat");
-					JSONArray sc = sec.getJSONArray("score");
-					for (int k = 0; k < 8; k++) {
-						s.secScore[i][k] = k < sc.length() ? sc.getDouble(k) : -1.0;
-					}
-					s.secRepeat[i] = sec.optInt("repeat", -1);
-				}
-				s.rel = new byte[LIVE][];
-				for (int k = 0; k < LIVE; k++) {
-					s.rel[k] = Base64.decode(rel.optString(AXES[k], ""), Base64.DEFAULT);
-				}
-				return s;
-			} catch (JSONException | IllegalArgumentException e) {
-				return null;
-			}
-		}
-
 		/**
-		 * The same song from its v2 pack (2026-11-19: beatmaps.json retired on the phone). Fields as
-		 * beatmaps-sync-pixel exported them: sections (start, start beat, 8 scores, repeat id), drops,
+		 * The song from its v2 pack (2026-11-19: beatmaps.json is gone from the phone). Fields as
+		 * beatmaps-sync-pixel used to export them: sections (start, start beat, 8 scores, repeat id), drops,
 		 * downbeats, beats_per_bar, rel_* averaged per beat interval as u8 (per_beat()).
 		 */
 		@NonNull
@@ -203,17 +160,6 @@ public final class MusicState {
 					v = curve.d(Math.min(a, len - 1));
 				}
 				out[i] = (byte) (int) Math.min(Math.max(Math.rint(v * 255.0), 0), 255);
-			}
-			return out;
-		}
-
-		private static double[] doubles(@Nullable JSONArray a) throws JSONException {
-			if (a == null) {
-				return new double[0];
-			}
-			double[] out = new double[a.length()];
-			for (int i = 0; i < out.length; i++) {
-				out[i] = a.getDouble(i);
 			}
 			return out;
 		}

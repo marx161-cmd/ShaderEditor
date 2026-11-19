@@ -28,7 +28,7 @@ public final class SongClock {
 		public final double speed;
 		public final boolean anchored;
 		public final String route;
-		public final String source;           // "session <pkg>", "go", "debug"
+		public final String source;           // "session <pkg>", "go", "selfcheck"
 
 		public Snap(SongIndex.Entry entry, double t0, long wall0, boolean playing, double speed, boolean anchored,
 				String route, String source) {
