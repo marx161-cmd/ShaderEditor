@@ -373,6 +373,11 @@ public final class MusicState {
 		}
 	}
 
+	/** v143: the Rust process runs the song layer itself -- the block's set is already complete. */
+	void setRust(@NonNull Snapshot fromBlock) {
+		snapshot = fromBlock;
+	}
+
 	// --- live ---
 
 	private double[] liveRaw(double[] lin, double rms, double beatConf, double t) {

@@ -60,6 +60,11 @@ public final class SongLoader {
 		this.log = log;
 	}
 
+	/** The pack file of an index entry (v143: handed to the Rust audio process, which loads it itself). */
+	public File packFile(SongIndex.Entry e) {
+		return new File(packs, e.pack);
+	}
+
 	public static synchronized SongLoader get(SongNames names, File packs, Log log) {
 		if (instance == null) {
 			instance = new SongLoader(names, packs, log);

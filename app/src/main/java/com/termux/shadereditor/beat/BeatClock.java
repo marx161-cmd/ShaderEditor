@@ -322,7 +322,7 @@ public final class BeatClock {
 	// clock for this run (the way back needs nothing else).
 	private RustAudio rust;
 	private long rustHello, rustRef, rustFresh, rustTry;
-	private boolean rustHadRef, rustWarned;
+	private boolean rustHadRef, rustHadSong, rustWarned;
 
 	/**
 	 * What the Rust block has beyond the Java clock (v141): drum accents, held note, the "stems" rows and the
@@ -514,20 +514,35 @@ public final class BeatClock {
 				rust.send("touch " + ev[0] + " " + ev[1] + " " + ev[2] + " " + ev[3]);
 			}
 		}
-		// the matched song's beat map steers the tracker (20 times a second; the process runs it on in between)
+		// v143: the song layer runs in the Rust process. It is told the song clock (heard position at a nanoTime) and
+		// the pack file 20 times a second and does the rest itself: beat map + bar lock, analysed drum hits, stem
+		// levels, sections. Without a pack file the old `ref` (beat map only) still goes out.
 		if (now - rustRef > 50_000_000L) {
 			rustRef = now;
-			boolean local = localPlaying();
-			Track song = local ? matched : desktopActive() ? goTrack : null;
-			double pos = heardPosition();
-			double[] got = song == null || song.beats == null || Double.isNaN(pos)
-					? null : mapLookup(song.beats, pos, song.medianIv);
-			if (got != null) {
-				rust.send("ref " + now + " " + got[0] + " " + got[2] + " 0 " + (local ? SOURCE_MAP : SOURCE_DESKTOP));
-				rustHadRef = true;
-			} else if (rustHadRef) {
-				rust.send("ref_clear");
-				rustHadRef = false;
+			SongClock.Snap sn = songSnap;
+			SongLoader loader = sn.entry != null ? SongRuntime.loader(context) : null;
+			if (loader != null) {
+				rust.send("song " + sn.wall0 + " " + sn.t0 + " " + (sn.playing ? 1 : 0) + " " + sn.speed + " "
+						+ (sn.anchored ? 1 : 0) + " " + ("go".equals(sn.source) ? SOURCE_DESKTOP : SOURCE_MAP) + " "
+						+ loader.packFile(sn.entry).getAbsolutePath());
+				rustHadSong = true;
+			} else if (rustHadSong) {
+				rust.send("song_clear");
+				rustHadSong = false;
+			}
+			if (loader == null) {
+				boolean local = localPlaying();
+				Track song = local ? matched : desktopActive() ? goTrack : null;
+				double pos = heardPosition();
+				double[] got = song == null || song.beats == null || Double.isNaN(pos)
+						? null : mapLookup(song.beats, pos, song.medianIv);
+				if (got != null) {
+					rust.send("ref " + now + " " + got[0] + " " + got[2] + " 0 " + (local ? SOURCE_MAP : SOURCE_DESKTOP));
+					rustHadRef = true;
+				} else if (rustHadRef) {
+					rust.send("ref_clear");
+					rustHadRef = false;
+				}
 			}
 		}
 		if (rust.read()) {
@@ -541,8 +556,14 @@ public final class BeatClock {
 					rust.f32("u_ms_change"), t - (long) (rust.f32("u_ms_change_age") * 1e9),
 					rust.f32("u_ms_next_in"), rust.f32("u_ms_drop_in"), rust.f32("u_ms_bar_phase"),
 					rust.f32("u_ms_repeat"), rust.f32("u_ms_song_pos"));
-			music.updateRust(live, now, heardPosition());
-			rustFrame = new RustFrame(++rustSeq, rust, rustRowsWanted, cachedDrumEnv());
+			// song_layer = 1: the block already holds the playing song's analysed values; else overlay them here (v142)
+			boolean layer = rust.f32("song_layer") > 0.5f;
+			if (layer) {
+				music.setRust(live);
+			} else {
+				music.updateRust(live, now, heardPosition());
+			}
+			rustFrame = new RustFrame(++rustSeq, rust, rustRowsWanted, layer ? null : cachedDrumEnv());
 		} else if (now - rustFresh > 2_000_000_000L) {
 			Log.w(TAG, "beat clock: Rust audio block stale for 2 s -- Java clock");
 			rust.close();
