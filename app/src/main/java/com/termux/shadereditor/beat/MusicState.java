@@ -355,6 +355,24 @@ public final class MusicState {
 		}
 	}
 
+	/**
+	 * Rust audio path (RustAudio, BeatClock.runRust): the live u_ms_* set comes from the Rust
+	 * block; this adds the matched song's analysis on top when there is one. The change counters
+	 * of both sources are summed, so the published counter never runs backwards on a switch.
+	 */
+	void updateRust(@NonNull Snapshot live, long nanos, double songPos) {
+		Song s = song;
+		if (s != null && !Double.isNaN(songPos) && songPos >= 0.0 && songPos <= s.duration) {
+			Snapshot c = cached(s, songPos, nanos);
+			snapshot = new Snapshot(c.source, c.curA, c.curB, c.secA, c.secB, c.nextA, c.nextB,
+					c.change + live.change, c.changeNanos, c.nextIn, c.dropIn, c.barPhase, c.repeat, c.songPos);
+		} else {
+			snapshot = new Snapshot(live.source, live.curA, live.curB, live.secA, live.secB, live.nextA, live.nextB,
+					live.change + changes, live.changeNanos, live.nextIn, live.dropIn, live.barPhase, live.repeat,
+					live.songPos);
+		}
+	}
+
 	// --- live ---
 
 	private double[] liveRaw(double[] lin, double rms, double beatConf, double t) {

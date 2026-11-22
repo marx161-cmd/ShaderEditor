@@ -312,9 +312,136 @@ public final class BeatClock {
 	private volatile long micNanos;
 	private String tapLabel = "";
 
+	// --- Rust audio (v137, 2026-11-22; shader-backdrop/AUDIO_RUST_HANDOFF.md stage 2) ---
+	// With the switch file ~/.shader/audio_rust present and the process ~/shader-audio/shader-audio
+	// publishing, this thread stops analysing: it says hello (keeps the process awake while a beat
+	// shader is visible), forwards touches / knocks, sends the matched song's beat-map position as
+	// `ref`, and copies the block's beat + music state. No fresh block for 2 s = back to the Java
+	// clock for this run (the way back needs nothing else).
+	private RustAudio rust;
+	private long rustHello, rustRef, rustFresh, rustTry;
+	private boolean rustHadRef, rustWarned;
+
+	private RustAudio rustProbe;
+	private long rustProbeAt;
+	private int rustProbeFresh;
+
+	/**
+	 * Java-clock mode: look for a LIVE Rust block every 5 s. The file alone proves nothing (after a
+	 * reboot or a crash of the process it is still there), so a probe says hello and waits for three
+	 * fresh blocks before the mode changes; until then the Java clock keeps running.
+	 */
+	private boolean rustProbe(long now) {
+		if (rustProbe == null) {
+			if (now - rustTry < 5_000_000_000L) {
+				return false;
+			}
+			rustTry = now;
+			if (!RustAudio.SWITCH.exists()) {
+				return false;
+			}
+			try {
+				rustProbe = new RustAudio();
+				rustProbe.read();
+				rustProbe.send("hello");
+				rustProbeAt = now;
+				rustProbeFresh = 0;
+			} catch (Exception e) {
+				if (!rustWarned) {
+					rustWarned = true;
+					Log.w(TAG, "beat clock: no Rust audio block (" + e + ") -- Java clock");
+				}
+				rustProbe = null;
+			}
+			return false;
+		}
+		if (rustProbe.read()) {
+			rustProbeFresh++;
+		}
+		if (rustProbeFresh >= 3) {
+			rust = rustProbe;
+			rustProbe = null;
+			rustFresh = now;
+			rustHello = now;
+			rustWarned = false;
+			Log.i(TAG, "beat clock: Rust audio block");
+			return true;
+		}
+		if (now - rustProbeAt > 1_500_000_000L) {
+			if (!rustWarned) {
+				rustWarned = true;
+				Log.w(TAG, "beat clock: Rust audio block is not being written (~/shader-audio/ensure.sh) -- Java clock");
+			}
+			rustProbe.close();
+			rustProbe = null;
+		}
+		return false;
+	}
+
+	/** One loop pass in Rust mode; false = give up on it (stale block). */
+	private boolean rustStep(long now) {
+		if (now - rustHello > 1_000_000_000L) {
+			rustHello = now;
+			if (!RustAudio.SWITCH.exists()) {           // switched off while running
+				Log.i(TAG, "beat clock: Rust audio switched off -- Java clock");
+				rust.close();
+				rust = null;
+				return false;
+			}
+			rust.send("hello");
+		}
+		long[] ev;
+		while ((ev = tapQueue.poll()) != null) {
+			if (ev[0] == EV_KNOCK) {
+				rust.send("knock " + ev[3]);
+			} else if (ev[0] == EV_OFF) {
+				rust.send("tap_off");
+			} else {
+				rust.send("touch " + ev[0] + " " + ev[1] + " " + ev[2] + " " + ev[3]);
+			}
+		}
+		// the matched song's beat map steers the tracker (20 times a second; the process runs it on in between)
+		if (now - rustRef > 50_000_000L) {
+			rustRef = now;
+			boolean local = localPlaying();
+			Track song = local ? matched : desktopActive() ? goTrack : null;
+			double pos = heardPosition();
+			double[] got = song == null || song.beats == null || Double.isNaN(pos)
+					? null : mapLookup(song.beats, pos, song.medianIv);
+			if (got != null) {
+				rust.send("ref " + now + " " + got[0] + " " + got[2] + " 0 " + (local ? SOURCE_MAP : SOURCE_DESKTOP));
+				rustHadRef = true;
+			} else if (rustHadRef) {
+				rust.send("ref_clear");
+				rustHadRef = false;
+			}
+		}
+		if (rust.read()) {
+			rustFresh = now;
+			long t = rust.i64("t_write_ns");
+			state = new State(rust.f64("beat_count"), rust.f64("beat_rate"), rust.f32("u_beat_bpm"),
+					rust.f32("u_beat_conf"), (int) rust.f32("beat_source"), t);
+			MusicState.Snapshot live = new MusicState.Snapshot(rust.f32("u_ms_source"),
+					rust.f32s("u_ms_cur_a", 4), rust.f32s("u_ms_cur_b", 4), rust.f32s("u_ms_sec_a", 4),
+					rust.f32s("u_ms_sec_b", 4), rust.f32s("u_ms_next_a", 4), rust.f32s("u_ms_next_b", 4),
+					rust.f32("u_ms_change"), t - (long) (rust.f32("u_ms_change_age") * 1e9),
+					rust.f32("u_ms_next_in"), rust.f32("u_ms_drop_in"), rust.f32("u_ms_bar_phase"),
+					rust.f32("u_ms_repeat"), rust.f32("u_ms_song_pos"));
+			music.updateRust(live, now, heardPosition());
+		} else if (now - rustFresh > 2_000_000_000L) {
+			Log.w(TAG, "beat clock: Rust audio block stale for 2 s -- Java clock");
+			rust.close();
+			rust = null;
+			rustTry = now;
+			return false;
+		}
+		return true;
+	}
+
 	private void run() {
 		openLog();
 		long sleepMs = 8;
+		boolean rustMode = false;
 		while (running && Thread.currentThread() == thread) {
 			try {
 				long now = System.nanoTime();
@@ -330,6 +457,15 @@ public final class BeatClock {
 				fillLoaded(matched);
 				fillLoaded(goTrack);
 				publishSong(now);
+				if (!rustMode) {                      // switched on / the process (re)appeared
+					rustMode = rustProbe(now);
+				}
+				if (rustMode) {                       // the analysis runs in ~/shader-audio/shader-audio
+					rustMode = rustStep(now);
+					writeLog(now);
+					Thread.sleep(2 * sleepMs);     // the block changes 60 times a second; the count is extrapolated
+					continue;
+				}
 				processTaps(now);
 				int fed = feedFrames(now);
 				if (fed == 0 && now - lastFrameNanos > 100_000_000L) {
@@ -354,6 +490,14 @@ public final class BeatClock {
 					break;
 				}
 			}
+		}
+		if (rust != null) {
+			rust.close();
+			rust = null;
+		}
+		if (rustProbe != null) {
+			rustProbe.close();
+			rustProbe = null;
 		}
 		if (log != null) {
 			log.close();
