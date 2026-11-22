@@ -240,6 +240,8 @@ public final class BeatClock {
 		@Nullable
 		MusicState.Song ms;      // the u_ms_* song, from the pack
 		SongIndex.Entry entry;   // the song index row (its pack loads asynchronously)
+		@Nullable
+		SongModel model;         // v142: the loaded pack's model (drum hits for the Rust outputs)
 	}
 
 	@Nullable
@@ -334,14 +336,18 @@ public final class BeatClock {
 		/** 108 x 1: how much of each band is drum right now; null unless a shader asked for it. */
 		@Nullable public final float[] kickflat;
 
-		RustFrame(int seq, RustAudio r, boolean rows) {
+		/**
+		 * {@code env} = null: the live accents from the block. Otherwise the playing song's ANALYSED hits (v142, as
+		 * shader-backdrop live_fallback.cache_overlay does on the desktop): kick / snare / hats envelope at this
+		 * moment, which replace the live drum values and gate the drums row.
+		 */
+		RustFrame(int seq, RustAudio r, boolean rows, @Nullable double[] env) {
 			this.seq = seq;
-			kick = r.f32("u_kick");
-			drumMid = r.f32("u_drum_mid");
-			drumHigh = r.f32("u_drum_high");
+			kick = env != null ? (float) env[0] : r.f32("u_kick");
+			drumMid = env != null ? (float) env[1] : r.f32("u_drum_mid");
+			drumHigh = env != null ? (float) env[2] : r.f32("u_drum_high");
 			held = r.f32("u_held");
 			heldPitch = r.f32("u_held_pitch");
-			stemDrums = r.f32("u_stem_drums");
 			stemBass = r.f32("u_stem_bass");
 			stemTonal = r.f32("u_stem_tonal");
 			barPhase = r.f32("u_beat_bar_phase");
@@ -355,6 +361,21 @@ public final class BeatClock {
 			} else {
 				stems = null;
 				kickflat = null;
+			}
+			if (env == null) {
+				stemDrums = r.f32("u_stem_drums");
+			} else {
+				// drums row = the drawn band levels gated by the cached envelopes (kick 0..27, snare 28..63, hats 64..107)
+				float[] bands = r.f32s("bands", 108);
+				float mx = 0f;
+				for (int b = 0; b < 108; b++) {
+					float v = bands[b] * (float) env[b < 28 ? 0 : b < 64 ? 1 : 2];
+					mx = Math.max(mx, v);
+					if (stems != null) {
+						stems[b] = v;
+					}
+				}
+				stemDrums = mx;
 			}
 		}
 	}
@@ -430,6 +451,46 @@ public final class BeatClock {
 		return false;
 	}
 
+	// drum index in SongModel (kick, snare, tom, hat, cymbal) and envelope decay (s) for kick / snare / hats
+	private static final int[] ENV_DRUM = {0, 1, 3};
+	private static final double[] ENV_TAU = {0.12, 0.09, 0.05};
+
+	/**
+	 * The playing cached song's drum envelopes now -- (0.5 + 0.5 strength) exp(-age / tau) of the newest analysed
+	 * hit at or before the heard position -- or null when no loaded song is playing (then the live accents stand).
+	 */
+	@Nullable
+	private double[] cachedDrumEnv() {
+		Track song = localPlaying() ? matched : desktopActive() ? goTrack : null;
+		double pos = heardPosition();
+		if (song == null || song.model == null || Double.isNaN(pos)) {
+			return null;
+		}
+		SongModel m = song.model;
+		double[] env = new double[3];
+		for (int k = 0; k < 3; k++) {
+			double[] t = m.drumT[ENV_DRUM[k]];
+			double[] a = m.drumAct[ENV_DRUM[k]];
+			if (t == null || t.length == 0) {
+				continue;
+			}
+			int lo = 0, hi = t.length;              // the first hit AFTER pos
+			while (lo < hi) {
+				int mid = (lo + hi) >>> 1;
+				if (t[mid] <= pos) {
+					lo = mid + 1;
+				} else {
+					hi = mid;
+				}
+			}
+			if (lo > 0) {
+				double s = a != null && lo - 1 < a.length ? Math.min(Math.max(a[lo - 1], 0.0), 1.0) : 1.0;
+				env[k] = (0.5 + 0.5 * s) * Math.exp(-(pos - t[lo - 1]) / ENV_TAU[k]);
+			}
+		}
+		return env;
+	}
+
 	/** One loop pass in Rust mode; false = give up on it (stale block). */
 	private boolean rustStep(long now) {
 		if (now - rustHello > 1_000_000_000L) {
@@ -481,7 +542,7 @@ public final class BeatClock {
 					rust.f32("u_ms_next_in"), rust.f32("u_ms_drop_in"), rust.f32("u_ms_bar_phase"),
 					rust.f32("u_ms_repeat"), rust.f32("u_ms_song_pos"));
 			music.updateRust(live, now, heardPosition());
-			rustFrame = new RustFrame(++rustSeq, rust, rustRowsWanted);
+			rustFrame = new RustFrame(++rustSeq, rust, rustRowsWanted, cachedDrumEnv());
 		} else if (now - rustFresh > 2_000_000_000L) {
 			Log.w(TAG, "beat clock: Rust audio block stale for 2 s -- Java clock");
 			rust.close();
@@ -796,6 +857,7 @@ public final class BeatClock {
 		t.beats = x.beats;
 		t.medianIv = x.medianIv;
 		t.ms = x.music;
+		t.model = x.model;
 		t.bpm = t.entry.bpm;
 		Track song = localPlaying() ? matched : desktopActive() ? goTrack : null;
 		if (song == t) {
