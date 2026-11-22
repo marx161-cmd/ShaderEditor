@@ -322,6 +322,58 @@ public final class BeatClock {
 	private long rustHello, rustRef, rustFresh, rustTry;
 	private boolean rustHadRef, rustWarned;
 
+	/**
+	 * What the Rust block has beyond the Java clock (v141): drum accents, held note, the "stems" rows and the
+	 * drum-flatten weights, with the desktop's names. Immutable; null while the Java clock runs.
+	 */
+	public static final class RustFrame {
+		public final int seq;
+		public final float kick, drumMid, drumHigh, held, heldPitch, stemDrums, stemBass, stemTonal, barPhase;
+		/** 108 x 4: drums, bass, tonal, onset (levels 0..1); null unless a shader asked for it. */
+		@Nullable public final float[] stems;
+		/** 108 x 1: how much of each band is drum right now; null unless a shader asked for it. */
+		@Nullable public final float[] kickflat;
+
+		RustFrame(int seq, RustAudio r, boolean rows) {
+			this.seq = seq;
+			kick = r.f32("u_kick");
+			drumMid = r.f32("u_drum_mid");
+			drumHigh = r.f32("u_drum_high");
+			held = r.f32("u_held");
+			heldPitch = r.f32("u_held_pitch");
+			stemDrums = r.f32("u_stem_drums");
+			stemBass = r.f32("u_stem_bass");
+			stemTonal = r.f32("u_stem_tonal");
+			barPhase = r.f32("u_beat_bar_phase");
+			if (rows) {
+				stems = new float[4 * 108];
+				String[] names = {"drums", "bass", "tonal", "onset"};
+				for (int i = 0; i < 4; i++) {
+					System.arraycopy(r.f32s(names[i], 108), 0, stems, i * 108, 108);
+				}
+				kickflat = r.f32s("kickflat", 108);
+			} else {
+				stems = null;
+				kickflat = null;
+			}
+		}
+	}
+
+	private volatile RustFrame rustFrame;
+	private static volatile boolean rustRowsWanted;
+	private int rustSeq;
+
+	/** The Rust block's extra outputs, or null while the Java clock runs. */
+	@Nullable
+	public RustFrame rust() {
+		return rustFrame;
+	}
+
+	/** A shader declared `stems` / `kickflat`: copy those rows out of the block too. */
+	public static void wantRustRows(boolean want) {
+		rustRowsWanted = want;
+	}
+
 	private RustAudio rustProbe;
 	private long rustProbeAt;
 	private int rustProbeFresh;
@@ -386,6 +438,7 @@ public final class BeatClock {
 				Log.i(TAG, "beat clock: Rust audio switched off -- Java clock");
 				rust.close();
 				rust = null;
+				rustFrame = null;
 				return false;
 			}
 			rust.send("hello");
@@ -428,10 +481,12 @@ public final class BeatClock {
 					rust.f32("u_ms_next_in"), rust.f32("u_ms_drop_in"), rust.f32("u_ms_bar_phase"),
 					rust.f32("u_ms_repeat"), rust.f32("u_ms_song_pos"));
 			music.updateRust(live, now, heardPosition());
+			rustFrame = new RustFrame(++rustSeq, rust, rustRowsWanted);
 		} else if (now - rustFresh > 2_000_000_000L) {
 			Log.w(TAG, "beat clock: Rust audio block stale for 2 s -- Java clock");
 			rust.close();
 			rust = null;
+			rustFrame = null;
 			rustTry = now;
 			return false;
 		}
@@ -495,6 +550,7 @@ public final class BeatClock {
 			rust.close();
 			rust = null;
 		}
+		rustFrame = null;
 		if (rustProbe != null) {
 			rustProbe.close();
 			rustProbe = null;

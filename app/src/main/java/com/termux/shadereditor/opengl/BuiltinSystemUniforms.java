@@ -145,6 +145,18 @@ final class BuiltinSystemUniforms {
 	private boolean hasBeat;
 	private boolean hasBeatAlias;   // v136: u_beat_count / _phase / _conf / _bpm, u_tbeat
 	private boolean hasKnock;   // v124: uniform float knockCount
+	// v141: the Rust audio block's extra outputs (beat/BeatClock.RustFrame), the desktop's names. Zero (pitch -1)
+	// while the Java clock runs.
+	private static final String[] RUST_UNIFORMS = {"u_kick", "u_drum_mid", "u_drum_high", "u_held", "u_held_pitch",
+			"u_stem_drums", "u_stem_bass", "u_stem_tonal", "u_beat_bar_phase"};
+	private boolean hasRust;
+	private boolean hasStems;      // sampler2D stems: 108 x 4 = drums, bass, tonal, onset
+	private boolean hasKickflat;   // sampler2D kickflat: 108 x 1
+	private GlTexture2D stemsTexture;
+	private GlTexture2D kickflatTexture;
+	private int rustTexSeq = -1;
+	private static final float[] ZERO_STEMS = new float[4 * 108];
+	private static final float[] ZERO_ROW = new float[108];
 	// u_ms_* (beat/MusicState.java, same names + meanings as shader-backdrop music_state.py)
 	private static final String[] MUSIC_UNIFORMS = {"u_ms_source", "u_ms_cur_a", "u_ms_cur_b",
 			"u_ms_sec_a", "u_ms_sec_b", "u_ms_next_a", "u_ms_next_b", "u_ms_change",
@@ -256,6 +268,16 @@ final class BuiltinSystemUniforms {
 		}
 		hasBeat |= hasMusic;
 		hasKnock = anyHasUniform(device, programs, "knockCount");
+		hasRust = false;
+		for (String name : RUST_UNIFORMS) {
+			hasRust |= anyHasUniform(device, programs, name);
+		}
+		hasStems = anyHasUniform(device, programs, "stems");
+		hasKickflat = anyHasUniform(device, programs, "kickflat");
+		hasRust |= hasStems || hasKickflat;
+		hasBeat |= hasRust;
+		BeatClock.wantRustRows(hasStems || hasKickflat);
+		rustTexSeq = -1;
 		if (hasBeat && beatClock == null) {
 			beatClock = BeatClock.acquire(context);
 		} else if (!hasBeat && beatClock != null) {
@@ -312,6 +334,42 @@ final class BuiltinSystemUniforms {
 				bindings.setFloat("u_beat_conf", (float) beat.conf);
 				bindings.setFloat("u_beat_bpm", (float) beat.bpm);
 				bindings.setFloat("u_tbeat", beat.bpm > 0 ? (float) (60.0 / beat.bpm) : 0f);
+			}
+			if (hasRust) {
+				BeatClock.RustFrame r = clock.rust();
+				bindings.setFloat("u_kick", r != null ? r.kick : 0f);
+				bindings.setFloat("u_drum_mid", r != null ? r.drumMid : 0f);
+				bindings.setFloat("u_drum_high", r != null ? r.drumHigh : 0f);
+				bindings.setFloat("u_held", r != null ? r.held : 0f);
+				bindings.setFloat("u_held_pitch", r != null ? r.heldPitch : -1f);
+				bindings.setFloat("u_stem_drums", r != null ? r.stemDrums : 0f);
+				bindings.setFloat("u_stem_bass", r != null ? r.stemBass : 0f);
+				bindings.setFloat("u_stem_tonal", r != null ? r.stemTonal : 0f);
+				bindings.setFloat("u_beat_bar_phase", r != null ? r.barPhase : (float) ((count % 4.0) / 4.0));
+				if ((hasStems || hasKickflat) && device != null) {
+					int seq = r != null && r.stems != null ? r.seq : 0;
+					if (seq != rustTexSeq) {            // upload only when the block moved (or once, zeros)
+						rustTexSeq = seq;
+						if (hasStems) {
+							if (stemsTexture == null) {
+								stemsTexture = device.createTexture2D();
+							}
+							device.updateFloatTexture2D(stemsTexture, seq != 0 ? r.stems : ZERO_STEMS, 108, 4);
+						}
+						if (hasKickflat) {
+							if (kickflatTexture == null) {
+								kickflatTexture = device.createTexture2D();
+							}
+							device.updateFloatTexture2D(kickflatTexture, seq != 0 ? r.kickflat : ZERO_ROW, 108, 1);
+						}
+					}
+					if (hasStems) {
+						bindings.setTexture("stems", stemsTexture);
+					}
+					if (hasKickflat) {
+						bindings.setTexture("kickflat", kickflatTexture);
+					}
+				}
 			}
 			if (hasMusic) {
 				MusicState.Snapshot m = clock.music();
