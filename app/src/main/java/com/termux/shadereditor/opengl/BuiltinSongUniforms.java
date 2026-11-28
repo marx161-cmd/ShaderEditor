@@ -15,6 +15,7 @@ import com.termux.shadereditor.beat.SongLoader;
 import com.termux.shadereditor.beat.SongModel;
 import com.termux.shadereditor.beat.SongNames;
 import com.termux.shadereditor.beat.SongPlan;
+import com.termux.shadereditor.beat.SongRead;
 import com.termux.shadereditor.beat.SongRuntime;
 
 import java.nio.ByteBuffer;
@@ -64,6 +65,23 @@ final class BuiltinSongUniforms {
 	@Nullable
 	private volatile BeatClock beatClock;
 
+	// `// READ` declarations of this shader (SONG_READ.md): dynamic uniforms, values on the GL thread
+	@Nullable
+	private SongRead.Reader reader;
+	private double[] readValues = new double[0];
+	private ReadSlot[][] readPlans = new ReadSlot[0][];
+
+	private static final class ReadSlot {
+		final String name;
+		final int offset, floats;
+
+		ReadSlot(String name, int offset, int floats) {
+			this.name = name;
+			this.offset = offset;
+			this.floats = floats;
+		}
+	}
+
 	// per frame
 	private float[] values = new float[0];
 	private float[][] arrays = new float[0][];
@@ -99,10 +117,14 @@ final class BuiltinSongUniforms {
 	}
 
 	/** GL thread. usesSong = the source mentions song_ at all (else nothing is looked up). */
-	void configure(@NonNull GlDevice device, @NonNull List<GlProgram> programs, boolean usesSong, boolean gles3) {
+	void configure(@NonNull GlDevice device, @NonNull List<GlProgram> programs, boolean usesSong, boolean gles3,
+			@Nullable String sourceText) {
 		this.device = device;
 		this.gles3 = gles3;
 		active = false;
+		reader = null;
+		readValues = new double[0];
+		readPlans = new ReadSlot[0][];
 		plans = new SongPlan[programs.size()];
 		needs = 0;
 		wantBands = wantTable = false;
@@ -128,6 +150,32 @@ final class BuiltinSongUniforms {
 				}
 			}
 		}
+		// `// READ` lines: a shader declares what it wants from the cache and gets a uniform (SONG_READ.md)
+		if (sourceText != null && sourceText.contains("// READ") && names != null) {
+			SongRead.Parse rp = SongRead.parse(sourceText);
+			for (String e : rp.errors) {
+				SongRuntime.log("SongInput read " + e);
+			}
+			if (!rp.decls.isEmpty()) {
+				reader = new SongRead.Reader(names, rp.decls, SongRuntime::log);
+				readValues = new double[reader.floats()];
+				readPlans = new ReadSlot[programs.size()][];
+				for (int i = 0; i < plans.length; i++) {
+					List<ReadSlot> slots = new ArrayList<>();
+					for (int k = 0; k < rp.decls.size(); k++) {
+						SongRead.Decl d = rp.decls.get(k);
+						addReadSlot(programs.get(i), slots, d.name, reader.offset(k), d.floats);
+						addReadSlot(programs.get(i), slots, d.knownName(), reader.offset(k) + d.floats, 1);
+					}
+					readPlans[i] = slots.toArray(new ReadSlot[0]);
+					if (!slots.isEmpty()) {
+						active = true;
+					}
+				}
+				SongRuntime.log("SongInput read configure programs " + programs.size() + " declarations "
+						+ rp.decls.size() + " slots " + countReadSlots());
+			}
+		}
 		if (!gles3) {                      // the song textures need ES 3 (float formats, texelFetch)
 			wantTable = wantBands = false;
 			java.util.Arrays.fill(wantBig, false);
@@ -151,6 +199,9 @@ final class BuiltinSongUniforms {
 		}
 		uploaded = uploading = null;
 		liveStamp = -1;
+		if (reader != null) {
+			needs |= SongLoader.NEED_READS;
+		}
 		if (!active) {
 			releaseClock();
 			return;
@@ -175,10 +226,42 @@ final class BuiltinSongUniforms {
 		if (beatClock == null) {
 			beatClock = BeatClock.acquire(context);
 		}
+		SongLoader sl = SongRuntime.loader(context);
+		if (sl != null) {
+			sl.setReads(reader != null ? reader.decls : java.util.Collections.emptyList());
+		}
 		SongRuntime.log("SongInput configure programs " + programs.size() + " needs " + needs
 				+ (wantTable ? " song_table" : "") + (wantBands ? " song_bands" : "")
 				+ (wantBig[0] ? " song_curves" : "") + (wantBig[1] ? " song_spectrum" : "")
 				+ (wantBig[2] ? " song_curves200" : "") + (wantBig[3] ? " song_spectrum200" : ""));
+	}
+
+	private int countReadSlots() {
+		int n = 0;
+		for (ReadSlot[] p : readPlans) {
+			n += p == null ? 0 : p.length;
+		}
+		return n;
+	}
+
+	/** One declared uniform, only if this program kept it AND its GL type matches (0x8B50..52 = vec2..4). */
+	private void addReadSlot(@NonNull GlProgram p, @NonNull List<ReadSlot> out, @NonNull String name, int offset,
+			int floats) {
+		if (!device.hasUniform(p, name)) {
+			return;
+		}
+		int want = floats == 1 ? GLES20.GL_FLOAT : 0x8B4F + floats;   // vec2 0x8B50, vec3 0x8B51, vec4 0x8B52
+		int got = device.getUniformType(p, name);
+		if (got != want) {
+			SongRuntime.log("SongInput read '" + name + "' has GL type 0x" + Integer.toHexString(got)
+					+ ", not 0x" + Integer.toHexString(want) + " (declare it as " + typeName(floats) + ") -- not set");
+			return;
+		}
+		out.add(new ReadSlot(name, offset, floats));
+	}
+
+	private static String typeName(int floats) {
+		return floats == 1 ? "float" : "vec" + floats;
 	}
 
 	/** The old GL context is gone: forget its texture objects (never delete them in the new one). */
@@ -226,12 +309,16 @@ final class BuiltinSongUniforms {
 		double t = snap.heardAt(instantNs);
 		SongLoader loader = SongRuntime.loader(context);
 		SongModel ready = null;
+		SongRead.Reader readNow = null;
 		if (snap.entry != null && loader != null && snap.anchored) {
 			SongLoader.Loaded l = loader.ready(snap.entry, needs);
 			if (l == null) {
 				loader.request(snap.entry, needs);
+				SongRuntime.lastPack = snap.entry.pack;
 			} else if (texturesReady(l)) {
 				ready = l.model;
+				readNow = l.read;
+				SongRuntime.lastPack = l.entry.pack;
 			}
 		}
 		SongInputs.LiveInputs dbg = debugLive;
@@ -256,6 +343,13 @@ final class BuiltinSongUniforms {
 		}
 		for (int i = 0; i < arrays.length; i++) {
 			System.arraycopy(values, arrayUniforms[i].offset, arrays[i], 0, arrays[i].length);
+		}
+		if (reader != null) {
+			if (readNow != null && f.cached && readNow.floats() == readValues.length) {
+				readNow.eval(t, readValues);
+			} else {
+				java.util.Arrays.fill(readValues, 0.0);   // not available: every _known reads 0
+			}
 		}
 		if (wantTable && f.live != null) {
 			uploadLive(f.live);
@@ -307,38 +401,55 @@ final class BuiltinSongUniforms {
 
 	/** Per program: only what it declares. */
 	void apply(@NonNull ProgramBindings b, int index) {
-		if (!active || index >= plans.length || plans[index] == null) {
+		if (!active || index >= plans.length) {
 			return;
 		}
 		SongPlan p = plans[index];
-		for (SongNames.Uniform u : p.scalars) {
-			b.setFloat(u.name, values[u.offset]);
-		}
-		for (SongNames.Uniform u : p.arrays) {
-			for (int i = 0; i < arrayUniforms.length; i++) {
-				if (arrayUniforms[i] == u) {
-					b.setFloatArray(u.name, u.array, arrays[i]);
+		if (p != null) {
+			for (SongNames.Uniform u : p.scalars) {
+				b.setFloat(u.name, values[u.offset]);
+			}
+			for (SongNames.Uniform u : p.arrays) {
+				for (int i = 0; i < arrayUniforms.length; i++) {
+					if (arrayUniforms[i] == u) {
+						b.setFloatArray(u.name, u.array, arrays[i]);
+					}
+				}
+			}
+			for (String t : p.textures) {
+				switch (t) {
+					case "song_table":
+						b.setTexture(t, frameCached && packTable != null ? packTable : liveTable);
+						break;
+					case "song_bands":
+						b.setTexture(t, bandsTex);
+						break;
+					default:
+						for (int k = 0; k < 4; k++) {
+							if (t.equals(BIG[k])) {
+								b.setTexture(t, big[k]);
+							}
+						}
+						break;
 				}
 			}
 		}
-		for (String t : p.textures) {
-			switch (t) {
-				case "song_table":
-					b.setTexture(t, frameCached && packTable != null ? packTable : liveTable);
-					break;
-				case "song_bands":
-					b.setTexture(t, bandsTex);
-					break;
-				default:
-					for (int k = 0; k < 4; k++) {
-						if (t.equals(BIG[k])) {
-							b.setTexture(t, big[k]);
-						}
-					}
-					break;
+		if (index < readPlans.length && readPlans[index] != null) {
+			for (ReadSlot s : readPlans[index]) {
+				switch (s.floats) {
+					case 1: b.setFloat(s.name, (float) readValues[s.offset]); break;
+					case 2: b.setFloat2(s.name, new float[]{(float) readValues[s.offset],
+							(float) readValues[s.offset + 1]}); break;
+					case 3: b.setFloat3(s.name, new float[]{(float) readValues[s.offset],
+							(float) readValues[s.offset + 1], (float) readValues[s.offset + 2]}); break;
+					default: b.setFloat4(s.name, new float[]{(float) readValues[s.offset],
+							(float) readValues[s.offset + 1], (float) readValues[s.offset + 2],
+							(float) readValues[s.offset + 3]}); break;
+				}
 			}
 		}
 	}
+
 
 	// ------------------------------------------------------------------ live inputs (the real detectors)
 

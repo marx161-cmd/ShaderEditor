@@ -128,7 +128,7 @@ public final class SongSelfCheck {
 			}
 			device.resetState();
 			BuiltinSongUniforms song = new BuiltinSongUniforms(context);
-			song.configure(device, List.of(program), true, true);
+			song.configure(device, List.of(program), true, true, null);
 			if (!song.active()) {
 				throw new IllegalStateException("the self-check program declares no song input?");
 			}

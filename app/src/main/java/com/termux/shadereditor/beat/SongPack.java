@@ -141,6 +141,20 @@ public final class SongPack implements Closeable {
 		return zip.getEntry(key + ".npy") != null;
 	}
 
+	/** Every array name in the pack, sorted (the `// READ --list` discovery aid). */
+	public synchronized java.util.List<String> arrayNames() {
+		java.util.List<String> out = new java.util.ArrayList<>();
+		java.util.Enumeration<? extends ZipEntry> en = zip.entries();
+		while (en.hasMoreElements()) {
+			String n = en.nextElement().getName();
+			if (n.endsWith(".npy") && !n.startsWith("meta_json") && !n.startsWith("provenance_json")) {
+				out.add(n.substring(0, n.length() - 4));
+			}
+		}
+		java.util.Collections.sort(out);
+		return out;
+	}
+
 	/** The array (inflated on first use), null when the pack has no such key. */
 	public synchronized Arr arr(String key) throws IOException {
 		Arr a = cache.get(key);

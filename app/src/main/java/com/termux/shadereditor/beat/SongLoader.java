@@ -15,7 +15,7 @@ import java.util.Map;
  */
 public final class SongLoader {
 	public static final int NEED_CURVES_NOW = 1, NEED_BANDS = 2, NEED_CURVES_TEX = 4, NEED_SPECTRUM_TEX = 8,
-			NEED_CURVES200_TEX = 16, NEED_SPECTRUM200_TEX = 32;
+			NEED_CURVES200_TEX = 16, NEED_SPECTRUM200_TEX = 32, NEED_READS = 64;
 	private static final long CAP_BYTES = 64L << 20;
 	private static final int CAP_SONGS = 2;
 
@@ -32,6 +32,7 @@ public final class SongLoader {
 		public volatile SongModel.CurveTex curves, curves200;
 		public volatile SongModel.SpecTex spectrum, spectrum200;
 		public volatile MusicState.Song music;    // the u_ms_* song (BeatClock)
+		public volatile SongRead.Reader read;     // the `// READ` declarations of the shader, prepared for this pack
 		public volatile double[] beats;
 		public volatile double medianIv;
 		long bytes;
@@ -50,6 +51,7 @@ public final class SongLoader {
 	private final SongNames names;
 	private final File packs;
 	private final Log log;
+	private volatile java.util.List<SongRead.Decl> reads = java.util.Collections.emptyList();
 	private final LinkedHashMap<String, Loaded> lru = new LinkedHashMap<>(4, 0.75f, true);
 	private final ArrayDeque<Object[]> queue = new ArrayDeque<>();
 	private Thread thread;
@@ -78,6 +80,19 @@ public final class SongLoader {
 
 	public SongNames names() {
 		return names;
+	}
+
+	/**
+	 * The `// READ` declarations of the shader being configured (SONG_READ.md): the loader prepares exactly those
+	 * arrays off the GL thread for every song it loads. Passing an empty list turns the reader off.
+	 */
+	public synchronized void setReads(java.util.List<SongRead.Decl> decls) {
+		reads = decls == null ? java.util.Collections.<SongRead.Decl>emptyList()
+				: new java.util.ArrayList<>(decls);
+		for (Loaded l : lru.values()) {
+			l.read = null;
+			l.have &= ~NEED_READS;
+		}
 	}
 
 	/** The song if loaded with at least the requested needs (else null); never blocks. */
@@ -183,11 +198,17 @@ public final class SongLoader {
 			if ((todo & NEED_SPECTRUM200_TEX) != 0) {
 				l.spectrum200 = m.buildSpectrum(true);
 			}
+			if ((todo & NEED_READS) != 0 && !reads.isEmpty()) {
+				SongRead.Reader r = new SongRead.Reader(names, reads, log::line);
+				r.prepare(m);
+				l.read = r;
+			}
 			l.have |= needs;
 			l.bytes = m.pack.inflatedBytes() + m.table.length * 4L
 					+ (l.curves != null ? l.curves.data.length * 2L : 0) + (l.spectrum != null ? l.spectrum.data.length : 0)
 					+ (l.curves200 != null ? l.curves200.data.length * 2L : 0)
-					+ (l.spectrum200 != null ? l.spectrum200.data.length : 0);
+					+ (l.spectrum200 != null ? l.spectrum200.data.length : 0)
+					+ (l.read != null ? l.read.floats() * 8L : 0);
 			log.line(String.format(Locale.US, "SongInput load %.0f %s (needs %d, %.1f MB)", (System.nanoTime() - t0) / 1e6,
 					stem, l.have, l.bytes / 1e6));
 			trim(e.pack);

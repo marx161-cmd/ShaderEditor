@@ -7,6 +7,7 @@ import android.content.Intent;
 import com.termux.shadereditor.beat.BeatClock;
 import com.termux.shadereditor.beat.SongNames;
 import com.termux.shadereditor.beat.SongProbe;
+import com.termux.shadereditor.beat.SongRead;
 import com.termux.shadereditor.beat.SongRuntime;
 import com.termux.shadereditor.opengl.SongSelfCheck;
 
@@ -20,6 +21,9 @@ import java.io.File;
  *       [--es stems "Muse - Hexagons|06 Decay"] [--ez textures true]
  *   ... -a com.termux.shadereditor.action.SONG_SELFCHECK --es request FILE --es out PREFIX
  *   ... -a com.termux.shadereditor.action.SONG_CALIBRATE         (20 s of microphone while a cached song plays)
+ *   ... -a com.termux.shadereditor.action.SONG_LIST [--es stem "Muse - Hexagons"]
+ *       the `// READ` discovery dump: every readable array of the song's pack with shape, rate and a sample value,
+ *       plus the side-file stores (SONG_READ.md). No stem = the song the last cached frame came from.
  * </pre>
  * SONG_SELFCHECK runs in its own offscreen GL context with its own fixed clock (the spec's SONG_DEBUG_CLOCK lives
  * inside it, per job) and touches no wallpaper.
@@ -49,6 +53,21 @@ public class SongDebugReceiver extends BroadcastReceiver {
 				return;
 			}
 			thread("SongSelfCheck", () -> SongSelfCheck.run(app, new File(request), new File(out)));
+		} else if ((P + "SONG_LIST").equals(action)) {
+			String stem = intent.getStringExtra("stem");
+			thread("SongList", () -> {
+				String st = stem != null && !stem.isEmpty() ? stem : SongRuntime.lastPack;
+				if (st == null) {
+					SongRuntime.log("SongInput error list: no song playing -- pass --es stem \"<pack stem>\"");
+					return;
+				}
+				if (st.endsWith(".npz")) {
+					st = st.substring(0, st.length() - 4);
+				}
+				for (String line : SongRead.list(new File(BeatClock.PACKS, st + ".npz"), SongRuntime::log)) {
+					SongRuntime.log(line);
+				}
+			});
 		} else if ((P + "SONG_CALIBRATE").equals(action)) {
 			// records ~20 s from the microphone while a cached song plays (C.2); writes the route's offset
 			thread("SongCalibrate", () -> com.termux.shadereditor.beat.SongCalibrator.run(app));

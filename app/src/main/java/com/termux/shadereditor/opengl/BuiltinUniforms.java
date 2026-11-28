@@ -87,7 +87,8 @@ final class BuiltinUniforms {
 			boolean multipass,
 			@NonNull List<ExternalTextureSpec> externalTextureSpecs,
 			boolean gles3,
-			boolean usesSong) {
+			boolean usesSong,
+			@Nullable String sourceText) {
 		releaseModules();
 		this.fTimeMax = fTimeMax;
 		this.textureResources = textureResources;
@@ -102,7 +103,7 @@ final class BuiltinUniforms {
 		sensorUniforms.configure(device, programs);
 		systemUniforms.configure(device, programs);
 		cameraUniforms.configure(device, programs, textureResources);
-		songUniforms.configure(device, programs, usesSong, gles3);
+		songUniforms.configure(device, programs, usesSong, gles3, sourceText);
 		externalTextures.configure(
 				device,
 				externalTextureSpecs,

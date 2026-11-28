@@ -7,3 +7,7 @@
 build
 infer-out
 local.properties
+
+# song-read-generic session: local SDK pointer + built APKs
+local.properties
+dist/

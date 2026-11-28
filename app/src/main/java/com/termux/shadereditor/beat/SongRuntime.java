@@ -27,6 +27,10 @@ public final class SongRuntime {
 	private static final long LOG_MAX = 1_000_000L;
 	private static SongNames names;
 	private static boolean namesFailed;
+	/** The names file additionally read from ~/.shader (SONG_READ.md): appended uniforms / constants, no build. */
+	public static final File NAMES_OVERLAY = new File(SongRead.HOME, ".shader/song_input_names.json");
+	/** The pack stem of the song the last cached frame used (the --list debug dump's default). */
+	public static volatile String lastPack;
 
 	private SongRuntime() {
 	}
@@ -43,9 +47,20 @@ public final class SongRuntime {
 					bo.write(buf, 0, n);
 				}
 				byte[] b = bo.toByteArray();
-				names = new SongNames(new String(b, StandardCharsets.UTF_8));
+				String overlay = null;
+				if (NAMES_OVERLAY.isFile()) {
+					try {
+						overlay = new String(java.nio.file.Files.readAllBytes(NAMES_OVERLAY.toPath()),
+								StandardCharsets.UTF_8);
+					} catch (Exception e) {
+						log("SongInput error names overlay " + NAMES_OVERLAY + ": " + e);
+					}
+				}
+				names = new SongNames(new String(b, StandardCharsets.UTF_8), overlay);
 				String sha = names.computeNamesSha256();
-				log(names.logLine() + (sha.equals(names.namesSha256) ? "" : " MISMATCH " + names.namesSha256));
+				log(names.logLine() + (overlay != null ? " + overlay " + NAMES_OVERLAY + " ("
+						: "") + (sha.equals(names.namesSha256) ? "" : " MISMATCH " + names.namesSha256)
+						+ (overlay != null ? ")" : "") + " " + names.uniforms.size() + " uniforms");
 			} catch (Exception e) {
 				namesFailed = true;
 				log("SongInput error names file: " + e);

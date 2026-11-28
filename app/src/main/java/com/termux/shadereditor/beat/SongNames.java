@@ -82,7 +82,19 @@ public final class SongNames {
 	public final int tableWidth, tableCapRows;
 
 	public SongNames(String json) {
+		this(json, null);
+	}
+
+	/**
+	 * The names file plus an APPEND-ONLY overlay (the phone's ~/.shader/song_input_names.json, SONG_READ.md): extra
+	 * uniforms / textures / defines and extra-or-overridden constants are merged in before anything is parsed, so a
+	 * new name on disk needs no build. A name already in the bundled file keeps its type and array size.
+	 */
+	public SongNames(String json, String overlayJson) {
 		root = MiniJson.obj(MiniJson.parse(json));
+		if (overlayJson != null && !overlayJson.trim().isEmpty()) {
+			mergeOverlay(root, MiniJson.obj(MiniJson.parse(overlayJson)));
+		}
 		version = (int) MiniJson.num(root.get("version"));
 		namesSha256 = (String) root.get("names_sha256");
 		constants = MiniJson.obj(root.get("constants"));
@@ -167,6 +179,51 @@ public final class SongNames {
 		helperGlsl = (String) root.get("helper_glsl");
 		helperCurveDefinesGlsl = (String) root.get("helper_curve_defines_glsl");
 		selfcheckBodyGlsl = (String) root.get("selfcheck_body_glsl");
+	}
+
+	@SuppressWarnings("unchecked")
+	private static void mergeOverlay(Map<String, Object> base, Map<String, Object> add) {
+		String[][] lists = {{"uniforms", "name"}, {"textures", "name"}};
+		for (String[] l : lists) {
+			Object ao = add.get(l[0]);
+			if (!(ao instanceof List)) {
+				continue;
+			}
+			List<Object> target = base.get(l[0]) instanceof List ? MiniJson.arr(base.get(l[0])) : new ArrayList<>();
+			for (Object o : MiniJson.arr(ao)) {
+				Map<String, Object> u = MiniJson.obj(o);
+				Object nm = u.get(l[1]);
+				boolean have = false;
+				for (Object x : target) {
+					if (nm != null && nm.equals(MiniJson.obj(x).get(l[1]))) {
+						have = true;
+						break;
+					}
+				}
+				if (!have) {
+					target.add(o);
+				}
+			}
+			base.put(l[0], target);
+		}
+		Object ad = add.get("defines");
+		if (ad instanceof Map) {
+			Map<String, Object> target = base.get("defines") instanceof Map
+					? MiniJson.obj(base.get("defines")) : new LinkedHashMap<>();
+			for (Map.Entry<String, Object> e : MiniJson.obj(ad).entrySet()) {
+				if (!target.containsKey(e.getKey())) {
+					target.put(e.getKey(), e.getValue());
+				}
+			}
+			base.put("defines", target);
+		}
+		Object ac = add.get("constants");
+		if (ac instanceof Map) {
+			Map<String, Object> target = base.get("constants") instanceof Map
+					? MiniJson.obj(base.get("constants")) : new LinkedHashMap<>();
+			target.putAll(MiniJson.obj(ac));
+			base.put("constants", target);
+		}
 	}
 
 	private static List<String> strings(Object o) {

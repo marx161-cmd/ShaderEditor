@@ -252,7 +252,8 @@ public class ShaderRenderer implements GLSurfaceView.Renderer {
 				programManager.isMultipass(),
 				programManager.getExternalTextures(),
 				programManager.isGles3(),
-				programManager.usesSongInputs());
+				programManager.usesSongInputs(),
+				programManager.sourceText());
 	}
 
 	// The source changed while the context is alive (KEEP_STATE pause, or "Update wallpaper"

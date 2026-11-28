@@ -120,6 +120,12 @@ final class RendererProgramManager {
 		return version == 3;
 	}
 
+	/** The whole shader text (the `// READ` header lines are parsed from it). */
+	@androidx.annotation.Nullable
+	String sourceText() {
+		return sourceText;
+	}
+
 	/** v136: the source mentions the song_ family at all (else the song layer is never looked at). */
 	boolean usesSongInputs() {
 		return sourceText != null && sourceText.contains("song_") && SONG_WORD.matcher(sourceText).find();
