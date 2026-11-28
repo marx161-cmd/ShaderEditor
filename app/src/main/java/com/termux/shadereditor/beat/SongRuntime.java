@@ -58,9 +58,12 @@ public final class SongRuntime {
 				}
 				names = new SongNames(new String(b, StandardCharsets.UTF_8), overlay);
 				String sha = names.computeNamesSha256();
-				log(names.logLine() + (overlay != null ? " + overlay " + NAMES_OVERLAY + " ("
-						: "") + (sha.equals(names.namesSha256) ? "" : " MISMATCH " + names.namesSha256)
-						+ (overlay != null ? ")" : "") + " " + names.uniforms.size() + " uniforms");
+				if (overlay != null) {
+					// the sha is computed over the merged list, so it differs from the bundled stored value by design
+					log(names.logLine() + " + overlay " + NAMES_OVERLAY + " " + names.uniforms.size() + " uniforms");
+				} else {
+					log(names.logLine() + (sha.equals(names.namesSha256) ? "" : " MISMATCH " + names.namesSha256));
+				}
 			} catch (Exception e) {
 				namesFailed = true;
 				log("SongInput error names file: " + e);
