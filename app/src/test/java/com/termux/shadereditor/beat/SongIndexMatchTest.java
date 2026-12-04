@@ -135,6 +135,74 @@ public class SongIndexMatchTest {
 				"kHqecpY5OMw").via);
 	}
 
+	private static String fileKey(String path) throws Exception {
+		return "file:" + URLEncoder.encode(path, "UTF-8").replace("+", "%20").replace("%2F", "/");
+	}
+
+	/** rows {artist, title, duration, path[, yt id]} -> an index in that order (test_song_match.py _entries). */
+	private static SongIndex rows(String[][] rows) throws Exception {
+		List<SongIndex.Entry> es = new ArrayList<>();
+		List<List<String>> keys = new ArrayList<>();
+		for (String[] r : rows) {
+			String base = r[3].substring(r[3].lastIndexOf('/') + 1);
+			String pack = base.substring(0, base.lastIndexOf('.')) + ".npz";
+			es.add(new SongIndex.Entry(r[0], r[1], Double.parseDouble(r[2]), 120, pack, 1, "c", "s", true));
+			List<String> k = new ArrayList<>();
+			k.add(fileKey(r[3]));
+			if (r.length > 4) {
+				k.add("yt:" + r[4]);
+			}
+			keys.add(k);
+		}
+		return SongIndex.of(es, keys);
+	}
+
+	/**
+	 * 2026-12-04 audit (test_song_match.py test_artist_disagreement_is_no_match): a reported artist that no
+	 * candidate agrees with is no match; a pack that names no artist (only a collection folder) still matches.
+	 */
+	@Test
+	public void artistDisagreementIsNoMatch() throws Exception {
+		String m0 = "/mnt/DDRXT4/Videos/Music/";
+		SongIndex idx = rows(new String[][]{
+				{"System Of A Down", "Aerials", "235.05", m0 + "System Of A Down - Aerials.webm", "e-2251_at-k"},
+				{"Brass Against", "Aerials ｜ @systemofadown cover｜ ft. Sophia Urista", "239",
+						m0 + "Brass Against/Aerials ｜ @systemofadown cover｜ ft. Sophia Urista.mp4"},
+				{"Harley's Studio Band", "Jolene", "162.09", m0 + "Harley's Studio Band - Jolene.webm", "z_mYzdWuweA"},
+				{"Miley Cyrus", "Miley Cyrus - The Backyard Sessions - Jolene", "179.86",
+						m0 + "Miley Cyrus/Miley Cyrus - The Backyard Sessions - Jolene.mp4"},
+				{"AI Music Videos", "Gorgeous", "191", m0 + "AI Music Videos/Gorgeous.mp4"},
+		});
+		assertNull(idx.matchFull("Brass Against", "Aerials", 239, null).entry);
+		SongIndex.Match m = idx.matchFull("System Of A Down", "Aerials", 235, null);
+		assertTrue(m.entry.pack.startsWith("System Of A Down"));
+		assertTrue(m.confident);
+		m = idx.matchFull("Miley Cyrus", "Jolene", 180, null);          // her own recording, by clean name
+		assertTrue(m.entry.pack, m.entry.pack.startsWith("Miley Cyrus"));
+		assertEquals("clean", m.via);
+		assertNull(idx.matchFull("Dolly Parton", "Jolene", 162, null).entry);
+		m = idx.matchFull("X Ambassadors", "Gorgeous", 191, null);       // folder "AI Music Videos" names no one
+		assertTrue(m.entry.pack.startsWith("Gorgeous"));
+		assertTrue(idx.matchFull("", "Aerials", 236, null).entry.pack.startsWith("System Of A Down"));
+		assertTrue(idx.matchFull("Brass Against feat. System Of A Down", "Aerials", 236, null).entry.pack
+				.startsWith("System Of A Down"));
+	}
+
+	/** 2026-12-04 (test_closest_duration_wins): "Prof - Tarzan" (205 s) took the live pack (220 s, first in the index). */
+	@Test
+	public void closestDurationWins() throws Exception {
+		String m0 = "/mnt/DDRXT4/Videos/Music/";
+		SongIndex idx = rows(new String[][]{
+				{"Prof", "Tarzan", "219.89", m0 + "PROF - Tarzan (Live & In Color).webm", "LIVETARZAN1"},
+				{"Prof", "Tarzan", "205.29", m0 + "Prof - Tarzan.webm", "ys62H-mP5Ns"},
+		});
+		assertEquals("Prof - Tarzan.npz", idx.matchFull("Prof", "Tarzan", 205, null).entry.pack);
+		assertTrue(idx.matchFull("Prof", "Tarzan", 220, null).entry.pack.startsWith("PROF - Tarzan (Live"));
+		SongIndex.Match m = idx.matchFull("Prof", "Tarzan", 0, null);   // no length: index order
+		assertTrue(m.entry.pack.startsWith("PROF - Tarzan (Live"));
+		assertFalse(m.confident);
+	}
+
 	@Test
 	public void exactKeysSkipDuration() throws Exception {
 		SongIndex idx = index();

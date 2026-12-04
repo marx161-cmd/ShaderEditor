@@ -28,6 +28,10 @@ import java.util.regex.Pattern;
  * then RAW names, then CLEAN names (cleanTitle strips "(Official Video)", "[4K Remaster]", "feat. X", "[videoId]",
  * "Artist - " prefixes...; never Instrumental / Live / Acoustic / Remix / slowed / Rerecorded / Demo...). A name
  * candidate must agree on duration (max(2 s, 10 %)) when both are known; the reported artist ranks candidates.
+ * <p>
+ * 2026-12-04 after v149 (song_match.py the same day): a REPORTED artist that no candidate agrees with is no match (only
+ * candidates that name no artist stay: a pack named by its file alone does not name its folder as an artist);
+ * among the candidates left the closest duration wins, then index order.
  */
 public final class SongIndex {
 	public static final double DURATION_TOL_S = 2.0;
@@ -56,7 +60,10 @@ public final class SongIndex {
 		public final long packBytes;
 		final boolean exactKey;
 		int pos;
+		/** every credit: agreement ranks by these */
 		final List<String> artists = new ArrayList<>(2);
+		/** the credits that can DISAGREE: not a folder name standing in for the artist (song_match Entry.named) */
+		final List<String> named = new ArrayList<>(2);
 
 		Entry(String artist, String title, double durationS, double bpm, String pack, long packBytes,
 				String packCreated, String packSongId, boolean exactKey) {
@@ -138,6 +145,10 @@ public final class SongIndex {
 		addName(byClean, norm(e.artist + cleanT), e);
 		addArtists(e, e.artist);
 		addArtists(e, prefix(e.title));
+		if (!folderNamed(e, keys)) {
+			addNamed(e, e.artist);
+		}
+		addNamed(e, prefix(e.title));
 		for (Object k : keys) {
 			String key = String.valueOf(k);
 			byKey.putIfAbsent(normKey(key), e);
@@ -150,9 +161,32 @@ public final class SongIndex {
 					addName(byName, norm(base.substring(dash + 3)), e);
 					addName(byClean, norm(cleanTitle(base.substring(dash + 3))), e);
 					addArtists(e, base.substring(0, dash));
+					addNamed(e, base.substring(0, dash));
 				}
 			}
 		}
+	}
+
+	private static void addNamed(Entry e, String credit) {
+		for (String a : artists(credit)) {
+			if (!e.named.contains(a)) {
+				e.named.add(a);
+			}
+		}
+	}
+
+	/**
+	 * song_match.folder_named: the entry is named by its file alone (artist = the file's folder, title = the file
+	 * name). Such an artist ranks a candidate when it agrees, it never rules one out ("Music", "AI Music Videos").
+	 */
+	static boolean folderNamed(Entry e, List<Object> keys) {
+		for (Object k : keys) {
+			String key = String.valueOf(k);
+			if (key.startsWith("file:")) {
+				return e.artist.equals(fileFolder(key)) && e.title.equals(fileBase(key));
+			}
+		}
+		return false;
 	}
 
 	private static void addArtists(Entry e, String credit) {
@@ -220,6 +254,7 @@ public final class SongIndex {
 		}
 		String a = artist == null ? "" : artist;
 		List<String> want = artists(a);
+		boolean strict = !want.isEmpty();             // the player reported an artist: it must not disagree
 		for (String p : artists(prefix(title))) {     // "Gnarls Barkley - Crazy (...)": the title names the artist
 			if (!want.contains(p)) {
 				want.add(p);
@@ -238,7 +273,7 @@ public final class SongIndex {
 					names.add(n2);
 				}
 			}
-			Match m = tier(tier == 0 ? byName : byClean, names, durationS, want, tier == 0 ? "name" : "clean");
+			Match m = tier(tier == 0 ? byName : byClean, names, durationS, want, strict, tier == 0 ? "name" : "clean");
 			if (m != null) {
 				return m;
 			}
@@ -277,32 +312,26 @@ public final class SongIndex {
 		return false;
 	}
 
+	/**
+	 * song_match.NameIndex._tier: every candidate whose duration fits; the reported artist narrows them to the ones
+	 * it agrees with; with none agreeing and strict (an artist was REPORTED) only candidates that name no artist
+	 * stay (none: no match); then the closest duration, then index order.
+	 */
 	private static Match tier(Map<String, List<Entry>> table, List<String> names, double durationS,
-			List<String> want, String via) {
-		Entry best = null;
+			List<String> want, boolean strict, String via) {
 		List<Entry> passing = new ArrayList<>();
 		for (String n : names) {
 			List<Entry> l = table.get(n);
 			if (l == null) {
 				continue;
 			}
-			Entry first = null;
 			for (Entry e : l) {
-				if (!durationOk(durationS, e.durationS)) {
-					continue;
-				}
-				if (!passing.contains(e)) {
+				if (durationOk(durationS, e.durationS) && !passing.contains(e)) {
 					passing.add(e);
 				}
-				if (first == null) {
-					first = e;
-				}
-			}
-			if (first != null && (best == null || first.pos < best.pos)) {
-				best = first;                    // the v146 rule: first per list, earliest position
 			}
 		}
-		if (best == null) {
+		if (passing.isEmpty()) {
 			return null;
 		}
 		List<Entry> agree = new ArrayList<>();
@@ -313,14 +342,25 @@ public final class SongIndex {
 				}
 			}
 		}
-		if (!agree.isEmpty()) {                 // the reported artist decides: earliest position among those
-			best = agree.get(0);
-			for (Entry e : agree) {
-				if (e.pos < best.pos) {
-					best = e;
+		if (!agree.isEmpty()) {
+			passing = agree;
+		} else if (strict) {
+			List<Entry> unnamed = new ArrayList<>();
+			for (Entry e : passing) {
+				if (e.named.isEmpty()) {
+					unnamed.add(e);
 				}
 			}
-			passing = agree;
+			if (unnamed.isEmpty()) {
+				return null;
+			}
+			passing = unnamed;
+		}
+		Entry best = null;
+		for (Entry e : passing) {
+			if (best == null || closer(durationS, e, best)) {
+				best = e;
+			}
 		}
 		List<String> packs = new ArrayList<>();
 		for (Entry e : passing) {
@@ -330,6 +370,16 @@ public final class SongIndex {
 		}
 		boolean checked = durationS > 0 && best.durationS > 0;
 		return new Match(best, via, packs.size() == 1 && (checked || !agree.isEmpty()), packs.size());
+	}
+
+	/** a before b: smaller |duration difference| (both known; unknown = infinity), then index order. */
+	private static boolean closer(double want, Entry a, Entry b) {
+		double ga = durationGap(want, a.durationS), gb = durationGap(want, b.durationS);
+		return ga < gb || (ga == gb && a.pos < b.pos);
+	}
+
+	static double durationGap(double want, double have) {
+		return want <= 0 || have <= 0 ? Double.POSITIVE_INFINITY : Math.abs(want - have);
 	}
 
 	public static boolean durationOk(double want, double have) {
@@ -497,6 +547,18 @@ public final class SongIndex {
 		} catch (UnsupportedEncodingException | IllegalArgumentException e) {
 			return key;
 		}
+	}
+
+	static String fileFolder(String key) {
+		String path = key.substring(5);
+		try {
+			path = URLDecoder.decode(path.replace("+", "%2B"), "UTF-8");
+		} catch (UnsupportedEncodingException | IllegalArgumentException ignored) {
+			// keep encoded
+		}
+		int slash = path.lastIndexOf('/');
+		path = slash >= 0 ? path.substring(0, slash) : "";
+		return path.substring(path.lastIndexOf('/') + 1);
 	}
 
 	static String fileBase(String key) {
