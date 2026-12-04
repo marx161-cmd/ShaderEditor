@@ -142,7 +142,9 @@ public class SongOwnTest {
 		File out = new File("build/tmp/songinput-synthetic");
 		File exp = new File(out, "expected.json");
 		File script = new File("src/test/resources/songinput/make_synthetic.py");
-		if (exp.exists() && exp.lastModified() > script.lastModified()) {
+		File reference = new File(VectorsSupport.DIR, "gen_vectors.py");   // 2026-11-28: a rule change there
+		if (exp.exists() && exp.lastModified() > script.lastModified()            // must rebuild the expected values
+				&& exp.lastModified() > reference.lastModified()) {
 			return out;
 		}
 		if (!new File(VENV_PY).canExecute()) {

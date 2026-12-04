@@ -138,7 +138,34 @@ public final class SongPack implements Closeable {
 	}
 
 	public boolean has(String key) {
-		return zip.getEntry(key + ".npy") != null;
+		return entry(key) != null;
+	}
+
+	// --- pack v2 (2026-12-03, pack_codec.py on comrade): a u8 band array X_u8 may be stored as X_d8 = int8, the
+	// change from the previous frame along the last axis, mod 256 (frame 0 = the value). Readers ask for X_u8 and
+	// get the decoded array; X_d8 never shows. Exact.
+
+	/** Stored entry for key: key.npy, or the coded X_d8.npy for a missing X_u8. */
+	private ZipEntry entry(String key) {
+		ZipEntry e = zip.getEntry(key + ".npy");
+		if (e == null && key.endsWith("_u8")) {
+			e = zip.getEntry(key.substring(0, key.length() - 3) + "_d8.npy");
+		}
+		return e;
+	}
+
+	/** Undo the time-delta coding in place: running sum per row (last axis), wrapping at 256. */
+	static Arr decodeD8(String key, Arr d) {
+		int cols = d.shape.length == 0 ? 1 : d.shape[d.shape.length - 1];
+		int rows = cols == 0 ? 0 : d.length / cols;
+		byte[] b = d.data;
+		for (int r = 0; r < rows; r++) {
+			int o = r * cols;
+			for (int k = 1; k < cols; k++) {
+				b[o + k] = (byte) (b[o + k] + b[o + k - 1]);
+			}
+		}
+		return new Arr(key, U1, 1, d.shape, b);
 	}
 
 	/** Every array name in the pack, sorted (the `// READ --list` discovery aid). */
@@ -148,7 +175,8 @@ public final class SongPack implements Closeable {
 		while (en.hasMoreElements()) {
 			String n = en.nextElement().getName();
 			if (n.endsWith(".npy") && !n.startsWith("meta_json") && !n.startsWith("provenance_json")) {
-				out.add(n.substring(0, n.length() - 4));
+				String k = n.substring(0, n.length() - 4);
+				out.add(k.endsWith("_d8") ? k.substring(0, k.length() - 3) + "_u8" : k);
 			}
 		}
 		java.util.Collections.sort(out);
@@ -161,12 +189,18 @@ public final class SongPack implements Closeable {
 		if (a != null) {
 			return a;
 		}
-		ZipEntry e = zip.getEntry(key + ".npy");
+		ZipEntry e = entry(key);
 		if (e == null) {
 			return null;
 		}
 		try (InputStream in = zip.getInputStream(e)) {
 			a = readNpy(key, in);
+		}
+		if (!e.getName().equals(key + ".npy")) {
+			if (a.type != I1) {
+				throw new IOException(key + ": coded entry " + e.getName() + " is not int8");
+			}
+			a = decodeD8(key, a);
 		}
 		cache.put(key, a);
 		return a;
@@ -178,7 +212,7 @@ public final class SongPack implements Closeable {
 		if (a != null) {
 			return a.shape;
 		}
-		ZipEntry e = zip.getEntry(key + ".npy");
+		ZipEntry e = entry(key);
 		if (e == null) {
 			return null;
 		}

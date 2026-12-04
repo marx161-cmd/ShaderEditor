@@ -197,6 +197,8 @@ public final class SongModel {
 				noteOn[n] = x.column(1);
 				noteOff[n] = x.column(2);
 				noteStr[n] = x.column(3);
+				cleanNotes(n, req("stemloud60_" + N.noteTables.get(n) + "_momentary"),
+						req("stemloud60_" + N.noteTables.get(n) + "_punch_db"));
 				double[] pm = new double[noteOff[n].length];
 				double run = Double.NEGATIVE_INFINITY;
 				for (int i = 0; i < pm.length; i++) {
@@ -280,8 +282,10 @@ public final class SongModel {
 		r = decimationFacts(c200, 200.0, (int) N.constant("curves200_cap_frames"));
 		curves200Rate = c200 > 0 ? r[0] : 0.0;
 		curves200Frames = c200 > 0 ? r[1] : 0.0;
-		int s200 = lastDim(pack.shape("bands200_u8"));
-		r = decimationFacts(s200, 200.0, (int) N.constant("spectrum200_cap_frames"));
+		// pack v2 has no bands200_u8: song_spectrum200 then = the 60/s bands, rate 60 (desktop does the same)
+		boolean has200 = pack.has("bands200_u8");
+		int s200 = lastDim(pack.shape(has200 ? "bands200_u8" : "bands_u8"));
+		r = decimationFacts(s200, has200 ? 200.0 : 60.0, (int) N.constant("spectrum200_cap_frames"));
 		spectrum200Rate = s200 > 0 ? r[0] : 0.0;
 		spectrum200Frames = s200 > 0 ? r[1] : 0.0;
 		// tables
@@ -293,6 +297,95 @@ public final class SongModel {
 			dir[T] = pk.dir[T];
 		}
 		overflowLog = pk.log;
+	}
+
+	// 2026-11-28 note cleanup -- EXACT twin of song_inputs.clean_notes() on comrade (same constants, same int
+	// truncation, same order). Gate: drop a note whose stem's momentary LUFS never reaches NOTE_GATE_LUFS while it
+	// sounds (bleed / phantom notes). Join: a same-pitch follower starting within NOTE_JOIN_GAP_S becomes part of the
+	// note when the stem's FAST loudness (punch_db) dips less than NOTE_JOIN_DIP_DB in the gap (a chop, not a
+	// re-attack). The checked vectors (song_input_vectors.json) are generated with this rule.
+	private static final double NOTE_GATE_LUFS = -40.0;
+	private static final double NOTE_JOIN_GAP_S = 0.15;
+	private static final double NOTE_JOIN_DIP_DB = 3.0;
+
+	private static double[] finiteOr(SongPack.Arr a) {
+		double[] v = new double[a.length];
+		for (int i = 0; i < v.length; i++) {
+			double x = a.d(i);
+			v[i] = (Double.isNaN(x) || Double.isInfinite(x)) ? -200.0 : x;
+		}
+		return v;
+	}
+
+	private static double peakOf(double[] L, int n, double t0, double t1) {
+		int i0 = Math.min(Math.max((int) (t0 * 60.0), 0), n - 1);
+		int i1 = Math.min(Math.max((int) (t1 * 60.0) + 1, i0 + 1), n);
+		double m = Double.NEGATIVE_INFINITY;
+		for (int i = i0; i < i1; i++) {
+			m = Math.max(m, L[i]);
+		}
+		return m;
+	}
+
+	private void cleanNotes(int tab, SongPack.Arr mom, SongPack.Arr fast) {
+		int k = notePitch[tab].length;
+		if (k == 0) {
+			return;
+		}
+		double[] L = finiteOr(mom), Fa = finiteOr(fast);
+		int n = Math.min(L.length, Fa.length);
+		// gate (keeps the original order)
+		List<double[]> kept = new ArrayList<>();
+		for (int i = 0; i < k; i++) {
+			double[] r = {notePitch[tab][i], noteOn[tab][i], noteOff[tab][i], noteStr[tab][i]};
+			if (n == 0 || peakOf(L, n, r[1], r[2]) >= NOTE_GATE_LUFS) {
+				kept.add(r);
+			}
+		}
+		// join per pitch, pitches ascending (= np.unique), each in stable t_on order
+		java.util.TreeMap<Double, List<double[]>> byPitch = new java.util.TreeMap<>();
+		for (double[] r : kept) {
+			byPitch.computeIfAbsent(r[0], p -> new ArrayList<>()).add(r);
+		}
+		List<double[]> out = new ArrayList<>();
+		for (List<double[]> q : byPitch.values()) {
+			q.sort((a, b) -> Double.compare(a[1], b[1]));          // List.sort is stable
+			double[] cur = q.get(0).clone();
+			for (int j = 1; j < q.size(); j++) {
+				double[] r = q.get(j);
+				double gap = r[1] - cur[2];
+				if (gap >= -0.05 && gap < NOTE_JOIN_GAP_S && n > 0) {
+					int g0 = Math.min(Math.max((int) (cur[2] * 60.0), 0), n - 1);
+					int g1 = Math.min(Math.max((int) (r[1] * 60.0) + 1, g0 + 1), n);
+					double level = Math.max(peakOf(Fa, n, cur[1], cur[2]), peakOf(Fa, n, r[1], r[2]));
+					double lo = Double.POSITIVE_INFINITY;
+					for (int i = g0; i < g1; i++) {
+						lo = Math.min(lo, Fa[i]);
+					}
+					if (level - lo < NOTE_JOIN_DIP_DB) {
+						cur[2] = Math.max(cur[2], r[2]);
+						cur[3] = Math.max(cur[3], r[3]);
+						continue;
+					}
+				}
+				out.add(cur);
+				cur = r.clone();
+			}
+			out.add(cur);
+		}
+		out.sort((a, b) -> Double.compare(a[1], b[1]));                // stable, like np.argsort(kind="stable")
+		int m = out.size();
+		notePitch[tab] = new double[m];
+		noteOn[tab] = new double[m];
+		noteOff[tab] = new double[m];
+		noteStr[tab] = new double[m];
+		for (int i = 0; i < m; i++) {
+			double[] r = out.get(i);
+			notePitch[tab][i] = r[0];
+			noteOn[tab][i] = r[1];
+			noteOff[tab][i] = r[2];
+			noteStr[tab][i] = r[3];
+		}
 	}
 
 	private SongPack.Arr req(String key) throws IOException {
@@ -1299,11 +1392,11 @@ public final class SongModel {
 	}
 
 	public SpecTex buildSpectrum(boolean is200) throws IOException {
-		String key = is200 ? "bands200_u8" : "bands_u8";
+		String key = is200 && pack.has("bands200_u8") ? "bands200_u8" : "bands_u8";
 		SongPack.Arr a = req(key);
 		int frames = a.cols();
 		int cap = (int) N.constant(is200 ? "spectrum200_cap_frames" : "spectrum_cap_frames");
-		double[] fr = decimationFacts(frames, is200 ? 200.0 : 60.0, cap);
+		double[] fr = decimationFacts(frames, key.equals("bands200_u8") ? 200.0 : 60.0, cap);
 		SpecTex tex = new SpecTex((int) fr[1], fr[0]);
 		if (frames <= cap) {
 			for (int b = 0; b < 120; b++) {
@@ -1326,7 +1419,7 @@ public final class SongModel {
 				}
 			}
 		}
-		if (is200 || aBands == null) {
+		if (key.equals("bands200_u8") || aBands == null) {
 			pack.drop(key);
 		}
 		return tex;
