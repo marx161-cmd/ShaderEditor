@@ -1,0 +1,120 @@
+package com.termux.shadereditor.beat;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+import java.net.URLEncoder;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * v147 name match (SONG_INPUT_SPEC.md A.7): the SAME cases as shader-backdrop/test_song_match.py -- the desktop and
+ * the phone must resolve a song the same way.
+ */
+public class SongIndexMatchTest {
+	/** (title, cleanTitle) -- identical table in test_song_match.py CLEAN. */
+	private static final String[][] CLEAN = {
+			{"Ma Meilleure Ennemie (from the series Arcane League of Legends)", "ma meilleure ennemie"},
+			{"Little Simz - Point And Kill feat. Obongjayar", "point and kill"},
+			{"Gnarls Barkley - Crazy (Official Video) [4K Remaster]", "crazy"},
+			{"Chris Webby - Raw Thoughts VII Official Video", "raw thoughts vii"},
+			{"Who Am I (feat. Pete Davidson)", "who am i"},
+			{"Justus, Audio88 - Katzenstreu [T3jgVEqoTuQ]", "katzenstreu"},
+			{"Hey Jude (Remastered 2015)", "hey jude"},
+			{"Crazy (Single Version)", "crazy"},
+			{"Song (Lyric Video)", "song"},
+			{"Song (Official Audio)", "song"},
+			{"Song - Remastered 2009", "song"},
+			{"X ft. Y", "x"},
+			// recording-changing words stay
+			{"Oslo (Instrumental)", "oslo instrumental"},
+			{"Gorgeous (Live – Upstate Sessions)", "gorgeous live – upstate sessions"},
+			{"Song - Live at Wembley", "song live at wembley"},
+			{"Shake It Off (Taylor's Version)", "shake it off taylor's version"},
+			{"Pastel Ghost - Silhouette (slowed + reverb)", "silhouette slowed + reverb"},
+			{"Gorgeous (Rerecorded)", "gorgeous rerecorded"},
+			{"Song (Acoustic)", "song acoustic"},
+			{"Song (Demo)", "song demo"},
+			{"Zaubern (Remix)", "zaubern remix"},
+	};
+
+	private static SongIndex index() throws Exception {
+		String[][] rows = {
+				{"Stromae, Pomme", "Ma Meilleure Ennemie (from the series Arcane League of Legends)", "160",
+						"/m/Stromae, Pomme - Ma Meilleure Ennemie (from the series Arcane League of Legends).opus"},
+				{"Music", "Little Simz - Point And Kill feat. Obongjayar", "250",
+						"/m/Music/Little Simz - Point And Kill feat. Obongjayar.mp3"},
+				{"Dope", "Crazy", "180", "/m/Dope - Crazy.opus"},
+				{"Gnarls Barkley, CeeLo Green, & Danger Mouse", "Crazy", "178",
+						"/m/Gnarls Barkley, CeeLo Green, Danger Mouse - Crazy.opus"},
+				{"Justus & Audio88", "Oslo", "200", "/m/Justus, Audio88 - Oslo.opus"},
+				{"Muse", "Hexagons", "240", "/m/Muse - Hexagons.opus"},
+				{"Other", "Hexagons", "100", "/m/Other - Hexagons.opus"},
+		};
+		List<SongIndex.Entry> es = new ArrayList<>();
+		List<List<String>> keys = new ArrayList<>();
+		for (String[] r : rows) {
+			String base = r[3].substring(r[3].lastIndexOf('/') + 1);
+			String pack = base.substring(0, base.lastIndexOf('.')) + ".npz";
+			es.add(new SongIndex.Entry(r[0], r[1], Double.parseDouble(r[2]), 120, pack, 1, "c", "s", true));
+			keys.add(Collections.singletonList("file:" + URLEncoder.encode(r[3], "UTF-8").replace("+", "%20").replace("%2F", "/")));
+		}
+		return SongIndex.of(es, keys);
+	}
+
+	@Test
+	public void cleanTitle() {
+		for (String[] c : CLEAN) {
+			assertEquals(c[0], c[1], SongIndex.cleanTitle(c[0]));
+		}
+	}
+
+	@Test
+	public void realCases() throws Exception {
+		SongIndex idx = index();
+		SongIndex.Match m = idx.matchFull("Stromae", "Ma Meilleure Ennemie", 0, null);
+		assertNotNull(m.entry);
+		assertTrue(m.entry.pack.startsWith("Stromae, Pomme"));
+		assertEquals("clean", m.via);
+		assertTrue(m.confident);
+		m = idx.matchFull("Little Simz", "Point and Kill", 0, null);
+		assertTrue(m.entry.pack.startsWith("Little Simz"));
+		assertTrue(m.confident);
+		m = idx.matchFull("Cee-Lo Green", "Gnarls Barkley - Crazy (Official Video) [4K Remaster]", 0, null);
+		assertTrue(m.entry.pack, m.entry.pack.startsWith("Gnarls"));     // the artist beats index order (Dope first)
+		assertTrue(m.confident);
+	}
+
+	@Test
+	public void instrumentalNeverMeetsVocal() throws Exception {
+		assertNull(index().matchFull("Audio88", "Oslo (Instrumental)", 0, null).entry);
+	}
+
+	@Test
+	public void ambiguousAndDuration() throws Exception {
+		SongIndex idx = index();
+		SongIndex.Match m = idx.matchFull("", "Crazy", 0, null);      // two Crazy packs, no artist, no duration
+		assertTrue(m.entry.pack.startsWith("Dope"));
+		assertFalse(m.confident);
+		assertEquals(2, m.candidates);
+		m = idx.matchFull("", "Hexagons", 241.0, null);                 // duration decides
+		assertTrue(m.entry.pack.startsWith("Muse"));
+		assertTrue(m.confident);
+		assertEquals(1, m.candidates);
+		assertNull(idx.matchFull("Muse", "Hexagons", 300.0, null).entry);   // > max(2 s, 10 %) off
+		assertTrue(idx.matchFull("Muse", "Hexagons", 262.0, null).entry.pack.startsWith("Muse"));  // within 10 %
+	}
+
+	@Test
+	public void exactKeysSkipDuration() throws Exception {
+		SongIndex idx = index();
+		assertEquals("Muse - Hexagons.npz", idx.byKey("file:/m/Muse - Hexagons.opus").pack);
+		assertEquals("Muse - Hexagons.npz", idx.byPack("Muse - Hexagons.npz").pack);
+	}
+}

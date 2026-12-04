@@ -77,6 +77,11 @@ public final class BeatClock {
 	// clock offset on). "go <heard_start_phone_ms> <duration_s> <key>" or "stop <ms>";
 	// the start already includes the speaker delay and the clock offset.
 	private static final File GO = new File(HOME, ".shader/shader_go.txt");
+	// v147 (SONG_INPUT_SPEC.md A.7): written just before each go by a 2026-12-04+ desktop, tab-separated
+	// "song <go key> <pack file> <artist> <title> <duration_s> <player key>" -- the pack the DESKTOP resolved
+	// (exact key or its name match), so the phone needs neither the same key nor tonight's index. Old desktops
+	// never write it; a side file whose go key is not the go line's is ignored.
+	private static final File GO_SONG = new File(HOME, ".shader/shader_go_song.txt");
 	// Cybersyn's mirror of comrade's player has no usable position: never match it --
 	// the go signal carries the song instead.
 	private static final String MIRROR_PKG = "com.termux.cybersyn";
@@ -1089,7 +1094,7 @@ public final class BeatClock {
 			goStartMs = g.ms;
 			goDurS = g.value;
 			goPaused = false;
-			goTrack = findByKey(g.key);
+			goTrack = resolveGo(g);
 			if (goTrack != null && goDurS <= 0) {
 				goDurS = goTrack.entry.durationS;
 			}
@@ -1117,6 +1122,61 @@ public final class BeatClock {
 	@Nullable
 	private Track findByKey(String key) {
 		return index == null ? null : trackFor(index.byKey(key));
+	}
+
+	private String lastGoMatch = "";
+
+	/** v147: the go's song -- the desktop's pack (side file), else the exact key, else the phone's own name match. */
+	@Nullable
+	private Track resolveGo(SongClock.GoLine g) {
+		String[] side = null;
+		try (BufferedReader r = new BufferedReader(new FileReader(GO_SONG))) {
+			String l = r.readLine();
+			String[] f = l == null ? null : l.split("\t", -1);
+			if (f != null && f.length >= 7 && f[0].equals("song") && f[1].equals(g.key)) {
+				side = f;
+			}
+		} catch (IOException ignored) {
+			// an old desktop: no side file
+		}
+		SongIndex.Entry e = null;
+		String via = null;
+		if (index != null) {
+			if (side != null && !side[2].isEmpty()) {
+				e = index.byPack(side[2]);
+				via = "pack";
+			}
+			if (e == null) {
+				e = index.byKey(g.key);
+				via = "key";
+			}
+			if (e == null && side != null) {
+				e = index.byKey(side[6]);
+				via = "key";
+			}
+			if (e == null && side != null) {
+				double d = 0;
+				try {
+					d = Double.parseDouble(side[5]);
+				} catch (NumberFormatException ignored) {
+					// unknown
+				}
+				SongIndex.Match m = index.matchFull(side[3], side[4], d, null);
+				e = m.entry;
+				via = m.via + (m.entry != null && !m.confident ? " unsure(" + m.candidates + ")" : "");
+			}
+		}
+		String who = side != null ? "'" + side[3] + " - " + side[4] + "' " : "";
+		String line = e != null
+				? "SongInput match HIT go " + who + "key=" + g.key + " via " + via + " -> " + e.pack
+				: "SongInput match MISS go " + who + "key=" + g.key + (side != null ? " dur=" + side[5]
+				+ (side[2].isEmpty() ? "" : " desktop pack '" + side[2] + "' not in the index") : "")
+				+ (index == null ? " (no index)" : "");
+		if (!line.equals(lastGoMatch)) {       // a seek / resume re-sends the same go: log it once
+			lastGoMatch = line;
+			SongRuntime.log(line);
+		}
+		return trackFor(e);
 	}
 
 	private void pollMediaSession() {
@@ -1169,7 +1229,15 @@ public final class BeatClock {
 		long durMs = md != null ? md.getLong(MediaMetadata.METADATA_KEY_DURATION) : 0;
 		sessionKey = key;
 		sessionPkg = active.getPackageName();
-		matched = index == null ? null : trackFor(index.match(artist, title, durMs / 1000.0, mediaId));
+		SongIndex.Match m = index == null ? null : index.matchFull(artist, title, durMs / 1000.0, mediaId);
+		matched = m == null ? null : trackFor(m.entry);
+		// v147: one line per track change in ~/.shader/song_input.log, misses too (logcat-only before)
+		String who = active.getPackageName() + " '" + artist + " - " + title + "'"
+				+ String.format(Locale.US, " dur=%.1f", durMs / 1000.0) + (mediaId.isEmpty() ? "" : " id=" + mediaId);
+		SongRuntime.log(m != null && m.entry != null
+				? "SongInput match HIT " + who + " via " + m.via
+				+ (m.confident ? "" : " unsure(" + m.candidates + ")") + " -> " + m.entry.pack
+				: "SongInput match MISS " + who + (index == null ? " (no index)" : ""));
 		matchedLabel = active.getPackageName() + " '" + artist + " - " + title + "' " +
 				(matched != null
 						? String.format(Locale.US, "-> pack %.1f BPM (%s - %s)", matched.bpm, matched.artist, matched.title)
