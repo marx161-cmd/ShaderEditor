@@ -935,6 +935,31 @@ public final class SongModel {
 		return aBands != null;
 	}
 
+	// ------------------------------------------------------------------------------- per-instrument bands (names v2)
+
+	private SongStemBands stemBands;     // null = no side file (song_stembands_known 0, every v2 name absent)
+	private boolean stemBandsTried;
+
+	/**
+	 * names VERSION 2: summarise the stem band side file (stem_bands_v2/&lt;stem&gt;.npz next to the packs) once.
+	 * Loader thread, only when a shader declares a v2 name. A missing / unreadable side file = absent values.
+	 */
+	public synchronized void prepareStemBands(java.io.File side) throws IOException {
+		if (!stemBandsTried) {
+			stemBandsTried = true;
+			stemBands = SongStemBands.load(side);
+		}
+	}
+
+	public synchronized SongStemBands stemBands() {
+		return stemBands;
+	}
+
+	/** stemband_now(t): the v2 values at heard time t into v (absent without a side file). */
+	private void evalStemBands(double t, double[] v) {
+		SongStemBands.eval(stemBands, N, t, dur, v);
+	}
+
 	// ------------------------------------------------------------------------------- "now"
 
 	private final int[] cur = new int[18], snd = new int[5];
@@ -1150,6 +1175,7 @@ public final class SongModel {
 			v[n.off(MIX_U[3 + k])] = Double.isNaN(x) ? MA : x;
 		}
 		set(v, "song_mix_known", 2.0);
+		evalStemBands(t, v);
 		int co = n.off("song_cursor"), so = n.off("song_sounding");
 		for (int T = 0; T < 18; T++) {
 			v[co + T] = cur[T];

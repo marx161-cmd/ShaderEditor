@@ -15,7 +15,7 @@ import java.util.Map;
  */
 public final class SongLoader {
 	public static final int NEED_CURVES_NOW = 1, NEED_BANDS = 2, NEED_CURVES_TEX = 4, NEED_SPECTRUM_TEX = 8,
-			NEED_CURVES200_TEX = 16, NEED_SPECTRUM200_TEX = 32, NEED_READS = 64;
+			NEED_CURVES200_TEX = 16, NEED_SPECTRUM200_TEX = 32, NEED_READS = 64, NEED_STEMBANDS = 128;
 	private static final long CAP_BYTES = 64L << 20;
 	private static final int CAP_SONGS = 2;
 
@@ -198,6 +198,14 @@ public final class SongLoader {
 			if ((todo & NEED_SPECTRUM200_TEX) != 0) {
 				l.spectrum200 = m.buildSpectrum(true);
 			}
+			if ((todo & NEED_STEMBANDS) != 0) {
+				long s0 = System.nanoTime();
+				File side = SongStemBands.sideFile(packs, stem);
+				m.prepareStemBands(side);
+				SongStemBands sb = m.stemBands();
+				log.line(String.format(Locale.US, "SongInput stembands %.0f %s %s", (System.nanoTime() - s0) / 1e6,
+						sb == null ? (side.isFile() ? "empty" : "none") : sb.frames + " frames " + stemsOf(sb), stem));
+			}
 			if ((todo & NEED_READS) != 0 && !reads.isEmpty()) {
 				SongRead.Reader r = new SongRead.Reader(names, reads, log::line);
 				r.prepare(m);
@@ -208,7 +216,8 @@ public final class SongLoader {
 					+ (l.curves != null ? l.curves.data.length * 2L : 0) + (l.spectrum != null ? l.spectrum.data.length : 0)
 					+ (l.curves200 != null ? l.curves200.data.length * 2L : 0)
 					+ (l.spectrum200 != null ? l.spectrum200.data.length : 0)
-					+ (l.read != null ? l.read.floats() * 8L : 0);
+					+ (l.read != null ? l.read.floats() * 8L : 0)
+					+ (m.stemBands() != null ? m.stemBands().bytes : 0);
 			log.line(String.format(Locale.US, "SongInput load %.0f %s (needs %d, %.1f MB)", (System.nanoTime() - t0) / 1e6,
 					stem, l.have, l.bytes / 1e6));
 			trim(e.pack);
@@ -224,6 +233,16 @@ public final class SongLoader {
 			l.failed = "error " + ex;
 			log.line("SongInput error " + stem + ": " + ex);
 		}
+	}
+
+	private static String stemsOf(SongStemBands sb) {
+		StringBuilder b = new StringBuilder();
+		for (int s = 0; s < SongStemBands.STEMS.length; s++) {
+			if (sb.stems[s] != null) {
+				b.append(b.length() == 0 ? "" : ",").append(SongStemBands.STEMS[s]);
+			}
+		}
+		return b.toString();
 	}
 
 	/** Keep at most CAP_SONGS / CAP_BYTES, never evicting the song just loaded. */

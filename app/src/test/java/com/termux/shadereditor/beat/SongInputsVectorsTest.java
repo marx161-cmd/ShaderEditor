@@ -31,7 +31,8 @@ public class SongInputsVectorsTest {
 				"names_file_sha256"), fileSha);
 		assertEquals(v.get("names_sha256"), N.computeNamesSha256());
 		assertEquals(N.namesSha256, N.computeNamesSha256());
-		assertEquals(242, N.floats);
+		assertEquals(345, N.floats);       // names v2 (2026-12-03): 242 v1 floats + 103 per-instrument band floats
+		assertEquals(2, N.version);
 		System.out.println(N.logLine() + " (file sha256 " + fileSha.substring(0, 16) + ")");
 	}
 

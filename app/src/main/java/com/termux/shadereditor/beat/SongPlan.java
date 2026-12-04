@@ -37,6 +37,13 @@ public final class SongPlan {
 			return null;
 		}
 		p.needs = SongLoader.NEED_CURVES_NOW;      // levels / shares / rel / probs
+		for (List<SongNames.Uniform> l : java.util.Arrays.asList(p.scalars, p.arrays)) {
+			for (SongNames.Uniform u : l) {
+				if (SongStemBands.isName(u.name)) {
+					p.needs |= SongLoader.NEED_STEMBANDS;   // names v2: the stem band side file
+				}
+			}
+		}
 		for (String t : p.textures) {
 			switch (t) {
 				case "song_curves": p.needs |= SongLoader.NEED_CURVES_TEX; break;

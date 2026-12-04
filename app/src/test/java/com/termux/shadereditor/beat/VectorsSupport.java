@@ -18,6 +18,9 @@ final class VectorsSupport {
 			"/home/comrade/builds/amd/shader-backdrop/song_input");
 	static final String PACKS = System.getProperty("songinput.packs",
 			System.getProperty("user.home") + "/.local/share/shader-backdrop/features_v2");
+	/** gen_vectors.py SBDIR: the stem band side files the vectors were made with. */
+	static final String STEM_BANDS = System.getProperty("songinput.stembands",
+			System.getProperty("user.home") + "/.local/share/shader-backdrop/stem_bands_v2");
 	static final File ASSET = new File("src/main/assets/song_input_names.json");
 
 	private static SongNames names;
@@ -57,6 +60,7 @@ final class VectorsSupport {
 			m = new SongModel(names(), p, stem);
 			m.prepareCurvesNow();
 			m.prepareBands();
+			m.prepareStemBands(new File(STEM_BANDS, stem + ".npz"));   // names v2 (gen_vectors SBDIR)
 		} else {
 			System.out.println("STALE pack " + f + ": regenerate the vectors");
 		}

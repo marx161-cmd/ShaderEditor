@@ -256,6 +256,6 @@ public class SongClockIndexTest {
 		SongPlan q = SongPlan.build(n, name -> name.startsWith("song_"));
 		assertEquals(n.uniforms.size(), q.scalars.size() + q.arrays.size());
 		assertEquals(6, q.textures.size());
-		assertEquals(63, q.needs);
+		assertEquals(63 | SongLoader.NEED_STEMBANDS, q.needs);   // names v2: a stemband name asks for the side file
 	}
 }

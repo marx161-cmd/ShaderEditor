@@ -179,7 +179,7 @@ final class BuiltinSongUniforms {
 		if (!gles3) {                      // the song textures need ES 3 (float formats, texelFetch)
 			wantTable = wantBands = false;
 			java.util.Arrays.fill(wantBig, false);
-			needs &= SongLoader.NEED_CURVES_NOW;
+			needs &= SongLoader.NEED_CURVES_NOW | SongLoader.NEED_STEMBANDS;   // plain uniforms work on ES 2
 		}
 		// textures this shader no longer declares
 		if (!wantTable) {

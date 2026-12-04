@@ -59,7 +59,7 @@ public final class SongNames {
 	public final String namesSha256;
 	public final List<Uniform> uniforms;
 	public final Map<String, Uniform> byName;
-	public final int floats;              // 242
+	public final int floats;              // 242 (names v1), 345 (v2)
 	public final List<Table> tables;
 	public final List<String> textures;
 	public final Map<String, Integer> defines;   // file order
