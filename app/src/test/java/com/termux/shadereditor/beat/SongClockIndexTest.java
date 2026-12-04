@@ -161,7 +161,8 @@ public class SongClockIndexTest {
 		assertEquals("rows without a pack are skipped", 2, idx.entries.size());
 		assertEquals("Muse - Hexagons.npz", idx.match("Muse", "Hexagons", 326.0, "").pack);
 		assertEquals("Muse - Hexagons.npz", idx.match("", "muse - HEXAGONS", 0.0, null).pack);     // file-name stem
-		assertEquals("Muse - Hexagons.npz", idx.match("whoever", "whatever", 12.0, "AbCdEfGhIjK").pack);  // yt id
+		assertEquals("Muse - Hexagons.npz", idx.match("", "", 12.0, "AbCdEfGhIjK").pack);  // yt id (no title)
+		assertNull(idx.match("whoever", "whatever", 12.0, "AbCdEfGhIjK"));     // v148: an id under another title
 		assertEquals("tricot - 18, 19.npz", idx.match("tricot", "18, 19", 241.0, "").pack);
 		assertNull(idx.match("Muse", "Uprising", 300.0, ""));
 		assertNull(idx.match("", "", 0.0, ""));

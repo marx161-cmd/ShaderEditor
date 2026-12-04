@@ -111,6 +111,30 @@ public class SongIndexMatchTest {
 		assertTrue(idx.matchFull("Muse", "Hexagons", 262.0, null).entry.pack.startsWith("Muse"));  // within 10 %
 	}
 
+	/** v148: a media id names its own song only; a different reported title (stale id) goes by name. */
+	@Test
+	public void mediaIdOnlyForItsOwnTitle() throws Exception {
+		List<SongIndex.Entry> es = new ArrayList<>();
+		List<List<String>> keys = new ArrayList<>();
+		es.add(new SongIndex.Entry("Antifuchs, TACKA77", "Bis es klappt", 131, 120, "Bis es klappt.npz", 1, "c", "s", true));
+		keys.add(java.util.Arrays.asList("file:/m/Antifuchs%2C%20TACKA77%20-%20Bis%20es%20klappt.m4a", "yt:kHqecpY5OMw"));
+		es.add(new SongIndex.Entry("Antifuchs, TACKA77", "Ich hasse Menschen", 166, 120, "Ich hasse Menschen.npz", 1, "c", "s",
+				true));
+		keys.add(Collections.singletonList("file:/m/Antifuchs%2C%20TACKA77%20-%20Ich%20hasse%20Menschen.m4a"));
+		SongIndex idx = SongIndex.of(es, keys);
+		SongIndex.Match m = idx.matchFull("Antifuchs & TACKA77", "Bis es klappt", 131, "kHqecpY5OMw");
+		assertEquals("yt", m.via);
+		assertEquals("Bis es klappt.npz", m.entry.pack);
+		m = idx.matchFull("Antifuchs & TACKA77", "Ich hasse Menschen", 166, "kHqecpY5OMw");   // stale id
+		assertEquals("name", m.via);
+		assertEquals("Ich hasse Menschen.npz", m.entry.pack);
+		assertNull(idx.matchFull("D-Bo, Antifuchs, & TACKA77", "Danny 2025 Skit", 31, "kHqecpY5OMw").entry);  // no pack
+		assertEquals("Bis es klappt.npz", idx.matchFull("", "", 0, "kHqecpY5OMw").entry.pack);  // no title: the id
+		// the id's own video under a longer title (the live-performance upload): still the id
+		assertEquals("yt", idx.matchFull("On The Radar", "Bis es klappt (LIVE \"On The Radar\" Performance)", 0,
+				"kHqecpY5OMw").via);
+	}
+
 	@Test
 	public void exactKeysSkipDuration() throws Exception {
 		SongIndex idx = index();

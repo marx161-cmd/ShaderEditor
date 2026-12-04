@@ -13,8 +13,8 @@ android {
 		minSdk = 23
 		targetSdk = compileSdk
 
-		versionCode = 147
-		versionName = "2.36.21"
+		versionCode = 148
+		versionName = "2.36.22"
 
 		vectorDrawables {
 			useSupportLibrary = true

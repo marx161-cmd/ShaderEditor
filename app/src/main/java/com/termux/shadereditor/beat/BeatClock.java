@@ -1252,7 +1252,9 @@ public final class BeatClock {
 		String artist = md != null ? nz(md.getString(MediaMetadata.METADATA_KEY_ARTIST)) : "";
 		String title = md != null ? nz(md.getString(MediaMetadata.METADATA_KEY_TITLE)) : "";
 		long durMs = md != null ? md.getLong(MediaMetadata.METADATA_KEY_DURATION) : 0;
-		return c.getPackageName() + "|" + artist + "|" + title + "|" + durMs;
+		// v148: the media id too -- metadata can update piecewise (id after title); a late id must re-match
+		String mediaId = md != null ? nz(md.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)) : "";
+		return c.getPackageName() + "|" + artist + "|" + title + "|" + durMs + "|" + mediaId;
 	}
 
 	/** v136: a callback on the active session sees pause / seek / track change at once (C.3). */

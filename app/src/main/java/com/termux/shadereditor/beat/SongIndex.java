@@ -209,7 +209,9 @@ public final class SongIndex {
 	public Match matchFull(String artist, String title, double durationS, String mediaId) {
 		if (mediaId != null && !mediaId.isEmpty()) {
 			Entry e = byKey.get("yt:" + mediaId);
-			if (e != null) {
+			// v148: a media id is trusted only for its own song -- the reported title must name it (a player can
+			// publish the new title before the new id, and browsers keep an album's first id; 2026-12-04)
+			if (e != null && (title == null || title.isEmpty() || titleAgrees(e, artist, title))) {
 				return new Match(e, "yt", true, 1);
 			}
 		}
@@ -242,6 +244,37 @@ public final class SongIndex {
 			}
 		}
 		return Match.NONE;
+	}
+
+	/** namesInclude, or one cleaned title contains the other (>= 4 chars: "X (LIVE ... Performance)" vs "X"). */
+	boolean titleAgrees(Entry e, String artist, String title) {
+		if (namesInclude(e, artist, title)) {
+			return true;
+		}
+		return containsEither(norm(cleanTitle(title)), norm(cleanTitle(e.title)));
+	}
+
+	static boolean containsEither(String a, String b) {
+		return a.length() >= 4 && b.length() >= 4 && (a.contains(b) || b.contains(a));
+	}
+
+	/** The reported artist / title name this entry in the raw or the clean tier. */
+	boolean namesInclude(Entry e, String artist, String title) {
+		String a = artist == null ? "" : artist;
+		String c = cleanTitle(title);
+		for (String n : new String[]{norm(title), norm(a + title)}) {
+			List<Entry> l = byName.get(n);
+			if (!n.isEmpty() && l != null && l.contains(e)) {
+				return true;
+			}
+		}
+		for (String n : new String[]{norm(c), norm(a + c)}) {
+			List<Entry> l = byClean.get(n);
+			if (!n.isEmpty() && l != null && l.contains(e)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static Match tier(Map<String, List<Entry>> table, List<String> names, double durationS,
