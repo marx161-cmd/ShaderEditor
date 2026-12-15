@@ -90,6 +90,7 @@ final class BuiltinSystemUniforms {
 	private boolean hasDaytime;
 	private boolean hasMediaVolume;
 	private boolean hasMicAmplitude;
+	private boolean hasMicBands;      // `uniform sampler2D mic_bands;` (108 x 1, the mic's spectrum as bands_db)
 	private boolean hasMpvAudioLevel;
 	private boolean hasScreenLocked;
 	// Generic bridge: every key=value line in the JDSP audio bridge file
@@ -129,6 +130,9 @@ final class BuiltinSystemUniforms {
 	private final JdspBandsFeed bandsFeed = new JdspBandsFeed();
 	private GlTexture2D bandsTexture;
 	private GlTexture2D bandsDbTexture;
+	private GlTexture2D micBandsTexture;
+	private final float[] micBandsZero = new float[MicInputListener.BANDS];
+	private long bandsHeardNanos;     // last time the JDSP band feed carried sound (mic gating)
 	private GlTexture2D bandsHistTexture;
 	private boolean hasBands;
 	private boolean hasBandsDb;
@@ -231,6 +235,7 @@ final class BuiltinSystemUniforms {
 				device,
 				programs,
 				ShaderRenderer.UNIFORM_SCREEN_LOCKED);
+		hasMicBands = anyHasUniform(device, programs, "mic_bands");
 		hasBands = anyHasUniform(device, programs, "bands");
 		hasBandsDb = anyHasUniform(device, programs, "bands_db");
 		hasBandsHist = anyHasUniform(device, programs, "bands_hist");
@@ -302,7 +307,7 @@ final class BuiltinSystemUniforms {
 			NotificationService.requirePermissions(context);
 		}
 
-		if (!hasMicAmplitude && micInputListener != null) {
+		if (!(hasMicAmplitude || hasMicBands) && micInputListener != null) {
 			micInputListener.unregister();
 			micInputListener = null;
 		}
@@ -468,8 +473,20 @@ final class BuiltinSystemUniforms {
 			}
 			bindings.setFloat(ShaderRenderer.UNIFORM_MEDIA_VOLUME, mediaVolumeLevel);
 		}
-		if (hasMicAmplitude) {
+		if (hasMicAmplitude || hasMicBands) {
 			updateMicGating(now);
+		}
+		if (hasMicBands && device != null) {
+			if (micBandsTexture == null) {
+				micBandsTexture = device.createTexture2D();
+			}
+			MicInputListener mic = micInputListener;
+			if (mic != null) {
+				mic.setWantBands(true);
+			}
+			device.updateFloatTexture2D(micBandsTexture, mic != null ? mic.getBands() : micBandsZero,
+					MicInputListener.BANDS, 1);
+			bindings.setTexture("mic_bands", micBandsTexture);
 		}
 		if (hasMicAmplitude && micInputListener != null) {
 			float amp = micInputListener.getAmplitude();
@@ -541,6 +558,18 @@ final class BuiltinSystemUniforms {
 		float bassLevel = bass == null ? 0f : bass;
 		float trebleLevel = treble == null ? 0f : treble;
 		boolean jdspActive = Math.max(bassLevel, trebleLevel) > JDSP_ACTIVE_THRESHOLD;
+		// the band feed is the better witness where a shader polls it (2026-12-15, mic_bands): sound in any
+		// band within the last 2 s = the phone is playing, the mic stays shut
+		if (bandsFeed.live) {
+			float mx = 0f;
+			for (float v : bandsFeed.cooked) {
+				mx = Math.max(mx, v);
+			}
+			if (mx > 0.05f) {
+				bandsHeardNanos = now;
+			}
+		}
+		jdspActive |= bandsHeardNanos != 0L && now - bandsHeardNanos < 2_000_000_000L;
 
 		if (jdspActive) {
 			if (micInputListener != null) {
