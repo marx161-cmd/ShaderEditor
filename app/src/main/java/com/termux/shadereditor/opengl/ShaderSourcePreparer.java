@@ -37,8 +37,8 @@ final class ShaderSourcePreparer {
 			Pattern.MULTILINE);
 	private static final Pattern PATTERN_EXT_TEXTURE = Pattern.compile(
 			"^#define[ \\t]+EXT_TEXTURE_([A-Za-z_][A-Za-z0-9_]*)[ \\t]+" +
-					"(r32f|rgba8|rgba16f)[ \\t]+" +
-					"([0-9]+)[ \\t]+([0-9]+)[ \\t]*$",
+					"(r32f|rgba8|rgba16f|r16)[ \\t]+" +
+					"([0-9]+)[ \\t]+([0-9]+)([ \\t]+linear)?[ \\t]*$",
 			Pattern.MULTILINE);
 	private static final Pattern PATTERN_BACKDROP = Pattern.compile(
 			"^#define[ \\t]+BACKDROP_([A-Za-z_][A-Za-z0-9_]*)[ \\t]+" +
@@ -383,6 +383,7 @@ final class ShaderSourcePreparer {
 				case "r32f" -> ExternalTextureSpec.Format.R32F;
 				case "rgba8" -> ExternalTextureSpec.Format.RGBA8;
 				case "rgba16f" -> ExternalTextureSpec.Format.RGBA16F;
+				case "r16" -> ExternalTextureSpec.Format.R16;
 				default -> null;
 			};
 			if (format == null) {
@@ -398,7 +399,8 @@ final class ShaderSourcePreparer {
 					format,
 					width,
 					height,
-					null));
+					null,
+					matcher.group(5) != null));
 		}
 		Matcher backdrop = PATTERN_BACKDROP.matcher(source);
 		while (backdrop.find() &&
@@ -412,7 +414,8 @@ final class ShaderSourcePreparer {
 					ExternalTextureSpec.Format.BITMAP,
 					0,
 					0,
-					file));
+					file,
+					false));
 		}
 		return specs;
 	}

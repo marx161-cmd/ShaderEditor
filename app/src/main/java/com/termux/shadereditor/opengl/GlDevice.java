@@ -389,6 +389,35 @@ final class GlDevice {
 		texture.setSize(width, height);
 	}
 
+	// Uploads raw texels straight from a (memory-mapped) buffer: any size, no copy on the Java heap.
+	// Returns the GL error of the upload (GL_NO_ERROR = the texture has storage).
+	int uploadRawTexture2D(@NonNull GlTexture2D texture,
+			@NonNull Buffer data,
+			int width,
+			int height,
+			int internalFormat,
+			int format,
+			int type,
+			boolean linear) {
+		bindTexture(0, texture);
+		setNearestClamp();
+		if (linear) {
+			GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+			GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+		}
+		while (GLES20.glGetError() != GLES20.GL_NO_ERROR) {
+			// drop errors that are not this upload's
+		}
+		GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1);
+		GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, internalFormat, width, height, 0, format, type, data);
+		GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4);
+		int err = GLES20.glGetError();
+		if (err == GLES20.GL_NO_ERROR) {
+			texture.setSize(width, height);
+		}
+		return err;
+	}
+
 	private static void setNearestClamp() {
 		GLES20.glTexParameteri(
 				GLES20.GL_TEXTURE_2D,

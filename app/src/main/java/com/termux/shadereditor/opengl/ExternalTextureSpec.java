@@ -9,9 +9,14 @@ import androidx.annotation.Nullable;
  *
  * <p>Declared in the shader source (shared preamble or anywhere) as:
  *
- * <pre>#define EXT_TEXTURE_&lt;name&gt; &lt;format&gt; &lt;width&gt; &lt;height&gt;</pre>
+ * <pre>#define EXT_TEXTURE_&lt;name&gt; &lt;format&gt; &lt;width&gt; &lt;height&gt; [linear]</pre>
  *
- * The {@code #define} is a legal, unused object-like GLSL macro so it survives
+ * Formats: r32f, rgba8, rgba16f, and (v152) r16 = one 16-bit normalised channel (0..65535 reads as
+ * 0..1; GL_EXT_texture_norm16), made for big height maps. {@code linear} (v152) = bilinear filtering
+ * instead of nearest (not for r32f: this GPU cannot filter 32-bit floats). The file is memory-mapped
+ * for the upload (v152), so its size is not bound by the Java heap.
+ *
+ * <p>The {@code #define} is a legal, unused object-like GLSL macro so it survives
  * compilation unchanged and has no effect on line mapping.
  *
  * <p>BACKDROPS (v105): an image file (PNG / JPEG / WebP) from {@code ~/shaders/backdrops/}, decoded
@@ -29,12 +34,14 @@ record ExternalTextureSpec(
 		@NonNull Format format,
 		int width,
 		int height,
-		@Nullable String file) {
+		@Nullable String file,
+		boolean linear) {
 
 	enum Format {
 		R32F(true, 4),
 		RGBA8(false, 4),
 		RGBA16F(true, 8),
+		R16(true, 2),
 		BITMAP(false, 4);
 
 		final boolean requiresEs3;

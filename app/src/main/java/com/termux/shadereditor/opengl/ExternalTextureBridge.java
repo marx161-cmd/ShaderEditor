@@ -2,6 +2,8 @@ package com.termux.shadereditor.opengl;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.opengl.GLES20;
+import android.opengl.GLES30;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -11,7 +13,7 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.FloatBuffer;
+import java.nio.channels.FileChannel;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,7 +43,10 @@ final class ExternalTextureBridge {
 			"/data/data/com.termux/files/home/shaders/backdrops";
 	private static final int BACKDROP_MAX_SIZE = 4096;
 
+	private static final int GL_R16_EXT = 0x822A;   // GL_EXT_texture_norm16
+
 	private GlDevice device;
+	private int maxSize = 2048;
 	private final Map<String, Slot> slots = new HashMap<>();
 
 	private static final long CHECK_NS = 250_000_000L;   // file mtime polling per slot (see apply)
@@ -72,6 +77,10 @@ final class ExternalTextureBridge {
 			boolean gles3) {
 		release();
 		this.device = device;
+		maxSize = device.maxTextureSize();
+		if (!specs.isEmpty()) {
+			Log.i(TAG, "GL_MAX_TEXTURE_SIZE " + maxSize);
+		}
 		// Best-effort; the producer/user usually creates it first.
 		new File(WATCH_DIR).mkdirs();
 		new File(BACKDROP_DIR).mkdirs();
@@ -135,48 +144,55 @@ final class ExternalTextureBridge {
 		if (spec.format() == ExternalTextureSpec.Format.BITMAP) {
 			return uploadBitmap(slot);
 		}
-		int expected = spec.width() * spec.height() * spec.format().bytesPerPixel;
-		byte[] bytes = new byte[expected];
-		try (FileInputStream in = new FileInputStream(slot.file)) {
-			// InputStream.read(byte[]) is ONE read() and is free to return fewer
-			// bytes than asked for -- routinely so for multi-megabyte buffers,
-			// depending on page-cache state. The old code did a single read and
-			// bailed when it came up short, which left the GlTexture2D created
-			// but never given storage: an INCOMPLETE texture, where every
-			// texelFetch returns (0, 0, 0, 1). That is silent, it is sticky, and
-			// it differs between processes, which is exactly how a shader could
-			// look right in the editor and have no texture at all as a
-			// wallpaper. Read until full or genuine EOF instead.
-			int off = 0;
-			while (off < expected) {
-				int n = in.read(bytes, off, expected - off);
-				if (n < 0) {
-					Log.w(TAG, "short file for '" + spec.name() + "': got " + off
-							+ " of " + expected + " bytes; not uploading");
-					return false;
-				}
-				off += n;
+		// v152: the file is MEMORY-MAPPED and handed to GL as it is. The old path read it into a byte[]
+		// (and r32f into a float[] on top): fine for small tables, but the Java heap ends at 256 MB and a
+		// height map of a whole canyon is 240 MB.
+		long expected = (long) spec.width() * spec.height() * spec.format().bytesPerPixel;
+		if (expected > Integer.MAX_VALUE) {
+			Log.w(TAG, "'" + spec.name() + "' is over 2 GB; not uploading");
+			return true;   // retrying cannot help
+		}
+		if (spec.width() > maxSize || spec.height() > maxSize) {
+			Log.w(TAG, "'" + spec.name() + "' " + spec.width() + " x " + spec.height()
+					+ " is over this GPU's texture limit " + maxSize + "; not uploading");
+			return true;   // retrying cannot help
+		}
+		long t0 = System.nanoTime();
+		int err;
+		try (FileInputStream in = new FileInputStream(slot.file);
+				FileChannel ch = in.getChannel()) {
+			if (ch.size() < expected) {
+				// a file still being written: try again at the next mtime check
+				Log.w(TAG, "short file for '" + spec.name() + "': " + ch.size()
+						+ " of " + expected + " bytes; not uploading");
+				return false;
 			}
+			ByteBuffer buffer = ch.map(FileChannel.MapMode.READ_ONLY, 0, expected)
+					.order(ByteOrder.nativeOrder());
+			// (BITMAP never gets here)
+			err = switch (spec.format()) {
+				case RGBA8 -> device.uploadRawTexture2D(slot.texture, buffer, spec.width(), spec.height(),
+						GLES20.GL_RGBA, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, spec.linear());
+				case RGBA16F -> device.uploadRawTexture2D(slot.texture, buffer, spec.width(), spec.height(),
+						GLES30.GL_RGBA16F, GLES20.GL_RGBA, GLES30.GL_HALF_FLOAT, spec.linear());
+				case R32F -> device.uploadRawTexture2D(slot.texture, buffer, spec.width(), spec.height(),
+						GLES30.GL_R32F, GLES30.GL_RED, GLES20.GL_FLOAT, false);
+				case R16 -> device.uploadRawTexture2D(slot.texture, buffer, spec.width(), spec.height(),
+						GL_R16_EXT, GLES30.GL_RED, GLES20.GL_UNSIGNED_SHORT, spec.linear());
+				default -> GLES20.GL_INVALID_ENUM;
+			};
 		} catch (IOException | SecurityException e) {
 			Log.w(TAG, "cannot read '" + spec.name() + "' from "
 					+ slot.file.getPath(), e);
 			return false;
 		}
-
-		ByteBuffer buffer = ByteBuffer.wrap(bytes).order(ByteOrder.nativeOrder());
-		// (BITMAP never gets here)
-		switch (spec.format()) {
-			case RGBA8 -> device.uploadRgba8Texture2D(
-					slot.texture, buffer, spec.width(), spec.height());
-			case RGBA16F -> device.uploadRgba16fTexture2D(
-					slot.texture, buffer, spec.width(), spec.height());
-			case R32F -> {
-				FloatBuffer floats = buffer.asFloatBuffer();
-				float[] data = new float[spec.width() * spec.height()];
-				floats.get(data);
-				device.uploadFloatTexture2D(
-						slot.texture, data, spec.width(), spec.height());
-			}
+		if (err != GLES20.GL_NO_ERROR) {
+			Log.w(TAG, "upload of '" + spec.name() + "' failed: GL error 0x" + Integer.toHexString(err));
+			return true;   // the same file would fail the same way; a new mtime tries again
+		}
+		if (expected >= (8L << 20)) {
+			Log.i(TAG, "'" + spec.name() + "' " + spec.width() + " x " + spec.height() + ", "
+					+ (expected >> 20) + " MB uploaded in " + (System.nanoTime() - t0) / 1_000_000L + " ms");
 		}
 		return true;
 	}
