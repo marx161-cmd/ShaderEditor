@@ -243,6 +243,7 @@ final class BuiltinUniforms {
 
 	void clearConfiguration() {
 		songUniforms.discardContext();
+		systemUniforms.discardContext();
 		fTimeMax = DEFAULT_FTIME_MAX;
 		textureResources = ShaderTextureResources.empty();
 		programBindings = null;

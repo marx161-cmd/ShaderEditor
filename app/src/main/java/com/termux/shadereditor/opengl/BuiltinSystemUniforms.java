@@ -523,6 +523,16 @@ final class BuiltinSystemUniforms {
 		}
 	}
 
+	/**
+	 * The old GL context is gone: forget its texture objects (never delete them in the new one). Without this the
+	 * band textures kept the dead context's ids and sizes, every glTexSubImage2D went nowhere, and bands / bands_db /
+	 * bands_hist / mic_bands read zero until the process was killed (seen 2026-12-17 and 2026-12-22).
+	 */
+	void discardContext() {
+		bandsTexture = bandsDbTexture = bandsHistTexture = micBandsTexture = null;
+		bandsDirty = true;
+	}
+
 	void release() {
 		if (beatClock != null) {
 			BeatClock.release();
