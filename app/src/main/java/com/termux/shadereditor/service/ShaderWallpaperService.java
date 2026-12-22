@@ -168,25 +168,33 @@ public class ShaderWallpaperService extends WallpaperService {
 		// HOME launcher is the top task at its ACTION_DOWN; a one-finger tap is a boop only when the launcher also
 		// sends COMMAND_TAP (SimFeed.tapConfirmed). System UID: getRunningTasks sees every task.
 		private boolean gateOpen;
-		private String homePkg;
+		private java.util.Set<String> homePkgs;
 		private long homeAtMs;
 
+		// v154: every package that HAS a home activity counts. Asking for THE default home
+		// (resolveActivity) answered "android" (the chooser) on 2026-12-22 although Lawnchair held the
+		// home role, and the gate then shut out every touch on the home screen.
 		private boolean homeOnTop() {
 			try {
 				long t = SystemClock.uptimeMillis();
-				if (homePkg == null || t - homeAtMs > 60_000L) {
-					ResolveInfo ri = getPackageManager().resolveActivity(
+				if (homePkgs == null || t - homeAtMs > 60_000L) {
+					java.util.Set<String> found = new java.util.HashSet<>();
+					for (ResolveInfo ri : getPackageManager().queryIntentActivities(
 							new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
-							PackageManager.MATCH_DEFAULT_ONLY);
-					homePkg = ri != null && ri.activityInfo != null ? ri.activityInfo.packageName : null;
+							PackageManager.MATCH_DEFAULT_ONLY)) {
+						if (ri.activityInfo != null) {
+							found.add(ri.activityInfo.packageName);
+						}
+					}
+					homePkgs = found;
 					homeAtMs = t;
 				}
 				ActivityManager am = getSystemService(ActivityManager.class);
 				java.util.List<ActivityManager.RunningTaskInfo> tasks = am.getRunningTasks(1);
-				if (homePkg == null || tasks == null || tasks.isEmpty() || tasks.get(0).topActivity == null) {
+				if (homePkgs.isEmpty() || tasks == null || tasks.isEmpty() || tasks.get(0).topActivity == null) {
 					return true;                      // cannot tell: do not lock the user out
 				}
-				return homePkg.equals(tasks.get(0).topActivity.getPackageName());
+				return homePkgs.contains(tasks.get(0).topActivity.getPackageName());
 			} catch (RuntimeException ex) {
 				return true;
 			}
@@ -198,7 +206,7 @@ public class ShaderWallpaperService extends WallpaperService {
 			if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
 				gateOpen = homeOnTop();
 				if (!gateOpen) {
-					Log.i("TouchGate", "touch ignored: home launcher not on top");
+					Log.i("TouchGate", "touch ignored: home launcher not on top (top is not one of " + homePkgs + ")");
 				}
 			}
 			if (view != null && gateOpen) {
