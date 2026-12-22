@@ -169,6 +169,7 @@ public class ShaderWallpaperService extends WallpaperService {
 		// sends COMMAND_TAP (SimFeed.tapConfirmed). System UID: getRunningTasks sees every task.
 		private boolean gateOpen;
 		private java.util.Set<String> homePkgs;
+		private String topSeen = "?";   // v155: what the gate saw on top, for the log
 		private long homeAtMs;
 
 		// v154: every package that HAS a home activity counts. Asking for THE default home
@@ -194,6 +195,7 @@ public class ShaderWallpaperService extends WallpaperService {
 				if (homePkgs.isEmpty() || tasks == null || tasks.isEmpty() || tasks.get(0).topActivity == null) {
 					return true;                      // cannot tell: do not lock the user out
 				}
+				topSeen = tasks.get(0).topActivity.flattenToShortString();
 				return homePkgs.contains(tasks.get(0).topActivity.getPackageName());
 			} catch (RuntimeException ex) {
 				return true;
@@ -205,9 +207,8 @@ public class ShaderWallpaperService extends WallpaperService {
 			super.onTouchEvent(e);
 			if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
 				gateOpen = homeOnTop();
-				if (!gateOpen) {
-					Log.i("TouchGate", "touch ignored: home launcher not on top (top is not one of " + homePkgs + ")");
-				}
+				Log.i("TouchGate", (gateOpen ? "touch passed" : "touch ignored: home launcher not on top")
+						+ ", top task = " + topSeen + ", fingers at down = " + e.getPointerCount());
 			}
 			if (view != null && gateOpen) {
 				view.getRenderer().touchAt(e);
