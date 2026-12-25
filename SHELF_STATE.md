@@ -384,3 +384,9 @@ phone `~/threebody-brain/ensure_brain.sh` (manual starter; `stop_brain.sh` may s
 
 ## Way back (v159)
 Same as v157: `blazer-sysapp-update install com.termux.shadereditor /home/comrade/tmp_flash/way-back/ShaderEditor-v156-2.36.30.apk`.
+
+## 14:41 (2026-12-25) v158 on the phone: owner confirmed
+- v158 installed 14:33 via blazer-repack-privapp --privileged + blazer-sysapp-update (was v156). Shader variants pushed as
+  `~/shaders/worms-fable-v16-shelf.glsl` and `~/shaders/emberbox-split-v14-shelf.glsl` and added to the shelf list.
+- OWNER about 14:40: "shader shelf steering works": the colour buttons steer the wallpaper on the phone.
+- Still untried by him on the phone: text field, photo pick, restart button, the home-screen widget.

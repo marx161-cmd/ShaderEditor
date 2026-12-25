@@ -49,6 +49,9 @@ re-derived.
 18. Integration of the brains comes BEFORE more shelf-to-brain work.
 19. Model brains keep running from /data/local/tmp.
 
+19a. REBOUND moves into ShaderEditor together with the brains, as a sidecar program (owner 12-25 14:35: "rebound was
+    also supposed to move into ShaderEditor with the brains"). Not a "later" item.
+
 ## Widget
 20. Pinned readouts (score, pilot state, values changing about once a second) go into a ShaderEditor home-screen
     WIDGET. "The widget should get UI if declared": it shows what the running wallpaper declares for it. (12-25)
