@@ -1,0 +1,16 @@
+[package]
+name = "shader-module-host"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "ShaderEditor's module host: loads libmodule_<name>.so in the app's own process, runs it on its own thread, and hands the old feed files' bytes over in memory (JNI side: com.termux.shadereditor.module.ModuleNative)."
+
+[lib]
+name = "shadermodhost"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+shader-module = { path = "../sdk" }
+libc = "0.2"
+jni-sys = "0.3"

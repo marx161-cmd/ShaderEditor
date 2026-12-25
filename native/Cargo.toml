@@ -1,0 +1,20 @@
+# ShaderEditor native modules (MODULE_HOST.md). Built on comrade only:
+#   phone:  cargo build --release --target aarch64-linux-android      (gradle task :app:cargoModules does this)
+#   tests:  ./check.sh   (host x86 build + the host's tests against the demo module)
+# Every crate under modules/ is a module and is built + packed into the APK automatically (no list to edit).
+[workspace]
+resolver = "2"
+members = ["sdk", "host", "modules/*"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+# GPL-3.0-or-later: Powder Toy and REBOUND (GPLv3) come in as modules; the owner accepted that the APK becomes GPLv3.
+license = "GPL-3.0-or-later"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "unwind"

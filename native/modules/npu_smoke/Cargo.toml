@@ -1,0 +1,19 @@
+[package]
+name = "module_npu_smoke"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Throwaway NPU smoke test: one real G5 NPU model call from inside ShaderEditor's process (crate g5-npu), ms per call; the same code as a /data/local/tmp binary (npu-smoke-cli) for the comparison."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[[bin]]
+name = "npu-smoke-cli"
+path = "src/main.rs"
+
+[dependencies]
+shader-module = { path = "../../sdk" }
+# the existing crate (shader-rust-inproc has no remote; this path only exists on comrade)
+g5-npu = { path = "../../../../../crossplatform/shader-rust-inproc/crates/g5-npu" }

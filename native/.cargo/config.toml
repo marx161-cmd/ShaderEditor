@@ -1,0 +1,8 @@
+# Phone: NDK 29 clang, API 26 (same as shader-rust-inproc). The cc crate (C/C++ inside a module) reads CC_/CXX_ below.
+[target.aarch64-linux-android]
+linker = "/home/comrade/Android/Sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+
+[env]
+CC_aarch64_linux_android = "/home/comrade/Android/Sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+CXX_aarch64_linux_android = "/home/comrade/Android/Sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++"
+AR_aarch64_linux_android = "/home/comrade/Android/Sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"

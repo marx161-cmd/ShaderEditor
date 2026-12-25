@@ -1,0 +1,9 @@
+[package]
+name = "shader-module"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Write a ShaderEditor in-process module in Rust: the Module trait over the C ABI in native/include/shader_module.h."
+
+[lib]
+path = "src/lib.rs"

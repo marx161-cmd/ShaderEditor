@@ -1,0 +1,13 @@
+[package]
+name = "module_demo"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Demo / test module: exercises every part of the module interface (stream texture at 30 Hz, shelf controls, touches, feed records, status, pause, unload). Shader: shader-backdrop phone-import/module_demo/module_demo.glsl"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+shader-module = { path = "../../sdk" }
