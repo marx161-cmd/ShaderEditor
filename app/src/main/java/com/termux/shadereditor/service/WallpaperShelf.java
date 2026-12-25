@@ -38,7 +38,6 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -153,6 +152,7 @@ public final class WallpaperShelf {
 	// v161 (owner 2026-12-25): the picked list is a DROPDOWN under the title; closed = the room goes to the running
 	// wallpaper's controls and report. Closed on every open of the shelf and after a pick.
 	private boolean listOpen;
+	private Flow buttonFlow;   // the wrapping group the current run of BUTTON controls goes into (rebuild only)
 	private final TextView title;
 	private boolean closing;
 	private final Runnable tick = this::tick;
@@ -405,6 +405,7 @@ public final class WallpaperShelf {
 		}
 
 		ShelfControls.Control[] cs = ShelfControls.controls();
+		buttonFlow = null;
 		if (cs.length > 0) {
 			if (open) {
 				content.addView(section("controls"));
@@ -524,11 +525,14 @@ public final class WallpaperShelf {
 
 	private void addControl(int i, @NonNull ShelfControls.Control ctl) {
 		float v = ShelfControls.value(i);
+		if (ctl.kind != ShelfControls.BUTTON) {
+			buttonFlow = null;   // a run of buttons ends at any other control
+		}
 		switch (ctl.kind) {
 			case ShelfControls.CHOICE: {
 				content.addView(label(ctl.label));
-				LinearLayout chips = new LinearLayout(c);
-				chips.setOrientation(LinearLayout.HORIZONTAL);
+				// v162 (owner: no sideways scrolling): the options WRAP onto as many lines as they need
+				Flow chips = new Flow(c);
 				for (int k = 0; k < ctl.options.length; ++k) {
 					final int pick = k;
 					chips.addView(chip(ctl.options[k], Math.round(v) == k, () -> {
@@ -536,10 +540,7 @@ public final class WallpaperShelf {
 						rebuild();
 					}));
 				}
-				HorizontalScrollView hs = new HorizontalScrollView(c);
-				hs.setHorizontalScrollBarEnabled(false);
-				hs.addView(chips);
-				content.addView(hs);
+				content.addView(chips);
 				break;
 			}
 			case ShelfControls.SLIDER: {
@@ -579,13 +580,14 @@ public final class WallpaperShelf {
 				break;
 			}
 			case ShelfControls.BUTTON: {   // v157: momentary; the value counts presses (kept), the shader / program acts on a change
-				LinearLayout r = new LinearLayout(c);
-				r.setOrientation(LinearLayout.HORIZONTAL);
-				r.setGravity(Gravity.CENTER_VERTICAL);
-				r.addView(label(ctl.label), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-				r.addView(chip("press", false, () -> ShelfControls.press(c, i)));
-				content.addView(r);
-				break;
+				// v162: the button itself carries its name; buttons declared one after another share wrapping lines
+				// (before: one row per button, "name [press]")
+				if (buttonFlow == null) {
+					buttonFlow = new Flow(c);
+					content.addView(buttonFlow);
+				}
+				buttonFlow.addView(chip(ctl.label, false, () -> ShelfControls.press(c, i)));
+				return;
 			}
 			case ShelfControls.TEXT: {     // v157: text field + "send" (the value changes only on send, never per key)
 				content.addView(label(ctl.label));
@@ -821,6 +823,71 @@ public final class WallpaperShelf {
 				return true;
 			}
 			return super.dispatchKeyEvent(ev);
+		}
+	}
+
+	/** Children left to right, wrapping onto a new line when the width is used up (chips; margins respected). */
+	private static final class Flow extends ViewGroup {
+		Flow(Context context) {
+			super(context);
+		}
+
+		@Override
+		protected LayoutParams generateDefaultLayoutParams() {
+			return new MarginLayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+		}
+
+		@Override
+		protected boolean checkLayoutParams(LayoutParams p) {
+			return p instanceof MarginLayoutParams;
+		}
+
+		@Override
+		protected LayoutParams generateLayoutParams(LayoutParams p) {
+			return new MarginLayoutParams(p);
+		}
+
+		private int place(int width, boolean layout) {
+			int x = 0, y = 0, line = 0;
+			for (int i = 0; i < getChildCount(); ++i) {
+				View ch = getChildAt(i);
+				if (ch.getVisibility() == GONE) {
+					continue;
+				}
+				MarginLayoutParams m = (MarginLayoutParams) ch.getLayoutParams();
+				int w = ch.getMeasuredWidth() + m.leftMargin + m.rightMargin;
+				int h = ch.getMeasuredHeight() + m.topMargin + m.bottomMargin;
+				if (x > 0 && x + w > width) {
+					x = 0;
+					y += line;
+					line = 0;
+				}
+				if (layout) {
+					ch.layout(x + m.leftMargin, y + m.topMargin, x + m.leftMargin + ch.getMeasuredWidth(),
+							y + m.topMargin + ch.getMeasuredHeight());
+				}
+				x += w;
+				line = Math.max(line, h);
+			}
+			return y + line;
+		}
+
+		@Override
+		protected void onMeasure(int wSpec, int hSpec) {
+			int width = MeasureSpec.getSize(wSpec);
+			for (int i = 0; i < getChildCount(); ++i) {
+				View ch = getChildAt(i);
+				MarginLayoutParams m = (MarginLayoutParams) ch.getLayoutParams();
+				int room = Math.max(1, width - m.leftMargin - m.rightMargin);
+				ch.measure(MeasureSpec.makeMeasureSpec(room, MeasureSpec.AT_MOST),
+						MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+			}
+			setMeasuredDimension(width, place(width, false));
+		}
+
+		@Override
+		protected void onLayout(boolean changed, int l, int t, int r, int b) {
+			place(r - l, true);
 		}
 	}
 

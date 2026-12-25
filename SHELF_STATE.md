@@ -419,3 +419,10 @@ Same as v157: `blazer-sysapp-update install com.termux.shadereditor /home/comrad
 - Closed (the state on every open of the shelf): the whole body is the running wallpaper's controls + report, with no
   "controls" heading. If no wallpaper of the list is running, the list shows by itself.
 - Installed 15:58. His verdict: open.
+
+## 16:10 (2026-12-25) v162 / 2.36.36: no sideways scrolling (owner: "all buttons still are scrollable to the left")
+- CHOICE options WRAP onto as many lines as they need (new `Flow` layout in WallpaperShelf.java; before: one line in a
+  HorizontalScrollView).
+- BUTTON controls: the button carries its own name, and buttons declared one after another share wrapping lines
+  (before: one row per button, "name [press]"). Worms / ember box: the four colour buttons are one group now.
+- Installed 16:10. His verdict on v161 (dropdown): "the popout is great". v162: open.
