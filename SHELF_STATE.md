@@ -390,3 +390,10 @@ Same as v157: `blazer-sysapp-update install com.termux.shadereditor /home/comrad
   `~/shaders/worms-fable-v16-shelf.glsl` and `~/shaders/emberbox-split-v14-shelf.glsl` and added to the shelf list.
 - OWNER about 14:40: "shader shelf steering works": the colour buttons steer the wallpaper on the phone.
 - Still untried by him on the phone: text field, photo pick, restart button, the home-screen widget.
+
+## 14:42 (2026-12-25) v159 on the phone: TOYBOX RUNS (owner's screenshot 14:41)
+- v159 installed 14:41; `~/toybox/toybox` + `~/shaders/toybox.glsl` pushed, added to the shelf list. He picked it:
+  brick floor + sand heap drawn on the phone, heap already reshaped. So on the real phone: ShaderEditor STARTS a
+  sidecar program (HOST_PROGRAM), the program writes the frame file, the FRAME_FILE slot shows it.
+- Not yet reported by him: the element choice / brush / clear in the shelf, the program ending when another wallpaper
+  is picked, step time and budget on the phone.
