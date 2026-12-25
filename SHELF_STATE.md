@@ -114,3 +114,24 @@ emberbox-split-v14-stems (388), binary_orrery_feed (294). Copy of the old prefs 
 - Opened over an app (wallpaper hidden), it closes when the app on top changes (checked once a second).
 - Control values are not sent to FEED brains (only uniforms). Add when a brain-driven wallpaper needs them.
 - No existing wallpaper declares controls yet (decided: not in this round). First real user: the falling-sand toybox.
+
+## NEXT ROUND, agreed with the owner 2026-12-25 03:25 (NOT built; starts after the neuron wallpaper's ask mode is installed)
+Move settings that live on multi-finger taps into the shelf. Per wallpaper, first write the list of its current
+gestures and let the owner strike what should not move.
+- Orrery (binary_orrery_hole_feed_*): colours, modes AND the autopilot toggle go into the shelf (owner: "mostly have that
+  on forever"); their taps are deleted. The brain reads the taps today -> needs the shelf-to-brain path.
+- Worms (latest = the worms-...-splat version; "splat" is NOT a separate wallpaper) and the ember box: the COLOUR toggle
+  stays on its tap AND is in the shelf (owner: live toggling mid-song). Claude's design for "both": the control declares a
+  tap binding and ShaderEditor itself advances the value on that tap, so the shelf always shows the truth and the shader
+  only reads `u_ctl_<id>` (tap detection leaves the GLSL). Other modes of these two: shelf only.
+- Ink pet: colours / modes into the shelf.
+- A general "restart this wallpaper" button in the shelf's fixed part (asked for the Chladni plate, useful everywhere);
+  plus a momentary button control kind for per-shader actions.
+- Gestures that are PLAY stay on the glass (swipe kick, knock, back tap).
+- Ring box: NOT now. Owner: least important, still broken, runs older code with the "magic lasers" someone put in.
+- 2026-12-25 03:33 OWNER: the neuron wallpaper's ask mode and the shelf-to-brain FILE path are STOPPED ("that's wasted
+  work, let's first integrate stuff"): the brains move inside ShaderEditor first, then controls reach them in memory.
+  Consequence for the round above: everything that needs a BRAIN to read a control (orrery autopilot toggle, orrery taps
+  the brain reads, ask mode) waits for the integration. Shader-only parts (worms / ember colour on tap + shelf, ink pet,
+  the general restart button) do not depend on it.
+- Parked pieces (text / photo / button control kinds, interim .ctl file): branch `ask-mode-parked` c053127; what exists and what is missing: `~/builds/amd/mind-net/STATE.md` "ASK MODE — PARKED 2026-12-25 03:33".
