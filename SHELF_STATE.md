@@ -124,6 +124,8 @@ Move settings that live on multi-finger taps into the shelf. Per wallpaper, firs
 gestures and let the owner strike what should not move.
 - Orrery (binary_orrery_hole_feed_*): colours, modes AND the autopilot toggle go into the shelf (owner: "mostly have that
   on forever"); their taps are deleted. The brain reads the taps today -> needs the shelf-to-brain path.
+- **SUPERSEDED 2026-12-25 ~13:55 by the owner (section "Colour buttons for worms + ember box" at the end): no tap
+  binding, ShaderEditor does not listen to the tap; the shelf only triggers what the tap triggers.** Old text:
 - Worms (latest = the worms-...-splat version; "splat" is NOT a separate wallpaper) and the ember box: the COLOUR toggle
   stays on its tap AND is in the shelf (owner: live toggling mid-song). Claude's design for "both": the control declares a
   tap binding and ShaderEditor itself advances the value on that tap, so the shelf always shows the truth and the shader
@@ -311,3 +313,26 @@ Example: `#define WIDGET_READOUT Score: orrery.status score` + `#define WIDGET_C
 ## Way back (v158)
 Same as v157: `blazer-sysapp-update install com.termux.shadereditor /home/comrade/tmp_flash/way-back/ShaderEditor-v156-2.36.30.apk`
 (installed version), then RELOAD_WALLPAPER; a placed widget then shows "can't load widget" until removed.
+
+## Colour buttons for worms + ember box (owner decision 2026-12-25 ~13:55; shader variants BUILT, not on the phone)
+His words: "The app currently has tap recognition on the screen in the shader as it should be. The only thing that the
+worm and ember box pop out things need to do is to trigger the same thing that the taps trigger. They don't need to
+agree." -> The TAP BINDING design (ShaderEditor advancing a value on the tap, shelf showing the truth) is DROPPED: it was
+written by a Claude agent, never committed, and is deleted (no code in the app).
+Built (plain SHELF_BUTTON controls, no new control kind, needs ShaderEditor v157+ for BUTTON):
+- `~/builds/amd/shader-backdrop/shaders/mobile/worms_fable_v16_shelf.glsl` (from `worms_fable_v16_splat.glsl`): four
+  buttons, one per colour pair of the 4-finger cycle: green + violet, red + green, red + magenta, violet + red. A press
+  sets that pair + the cycle step (the next 4-finger tap goes on from there) + the switch blink, i.e. what the tap
+  does; the pair already shown (either worm order) = nothing.
+- `~/builds/amd/shader-backdrop/phone-import/emberbox_split_v14_shelf.glsl` (from `emberbox_split_v14_stems.glsl`):
+  four buttons teal / red / split / fire = C_NEONSEL 0..3 (the tap's own state; the 1-beat crossfade runs as after a
+  tap); the mode already shown = nothing.
+- Both: taps, the hold + two-finger pick and the colour state are byte-for-byte unchanged (diff against the source has
+  only added lines); a press is seen through the button's press count (`shelfPress`, state slots worms 211..214,
+  ember 212..215, free before; the first sight only syncs, so a restart never replays a press). The shelf does not
+  show which colour is current.
+- Checked on comrade: `tools/se_split.py` + `glslangValidator` on every unit, 23 / 23 (worms) and 17 / 17 (ember) pass,
+  same as the sources. NOT checked: PowerVR compile time (< 5 s rule; the change is ~20 lines of scalar code), the look.
+- To push (main session): the two files above, as e.g. `~/shaders/worms-fable-v16-shelf.glsl` and
+  `~/shaders/emberbox-split-v14-shelf.glsl`; they were made from comrade's sources: diff against the phone's current
+  `worms-fable-v16-splat.glsl` / `emberbox-split-v14-stems.glsl` before pushing. Then put them in his picked list.
