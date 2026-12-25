@@ -150,6 +150,10 @@ public final class WallpaperShelf {
 	private List<ShelfList.Entry> entries = new ArrayList<>();
 	private int pickRow = Integer.MIN_VALUE;   // MIN_VALUE = main view, -1 = picking a new row, >= 0 = that row
 	private String filter = "";
+	// v161 (owner 2026-12-25): the picked list is a DROPDOWN under the title; closed = the room goes to the running
+	// wallpaper's controls and report. Closed on every open of the shelf and after a pick.
+	private boolean listOpen;
+	private final TextView title;
 	private boolean closing;
 	private final Runnable tick = this::tick;
 	private final BroadcastReceiver screenOff = new BroadcastReceiver() {
@@ -176,8 +180,20 @@ public final class WallpaperShelf {
 		LinearLayout head = new LinearLayout(c);
 		head.setOrientation(LinearLayout.HORIZONTAL);
 		head.setGravity(Gravity.CENTER_VERTICAL);
-		TextView title = text("wallpapers", RED, 15);
+		title = text("wallpapers  ▾", RED, 15);
 		title.setTypeface(Typeface.DEFAULT_BOLD);
+		title.setSingleLine(true);
+		title.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+		title.setPadding(0, dp(4), dp(4), dp(4));
+		title.setOnClickListener(v -> {
+			v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+			if (pickRow != Integer.MIN_VALUE) {
+				leavePicker();
+				return;
+			}
+			listOpen = !listOpen;
+			rebuild();
+		});
 		head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 		// v157: RESTART the running wallpaper (fixed part, every wallpaper): reload its source + restart its program
 		TextView restart = text("⟳", TEAL, 18);
@@ -358,26 +374,41 @@ public final class WallpaperShelf {
 		content.removeAllViews();
 		report = null;
 		long active = ShaderEditorApp.preferences.getWallpaperShader();
-		for (int i = 0; i < entries.size(); ++i) {
-			final int row = i;
-			ShelfList.Entry e = entries.get(i);
-			boolean on = !e.missing && e.id == active;
-			String label = e.missing ? "✕  " + e.name + "  (missing)" : (on ? "▶  " : "·  ") + e.name;
-			content.addView(row(label, e.missing ? DIM : TEAL, on, () -> {
-				if (e.missing) {
-					openPicker(row);
-				} else {
-					WallpaperControlReceiver.switchTo(c, e.id);
-					Log.i(TAG, "switch -> " + e.name + " (id " + e.id + ")");
-				}
-			}, () -> openPicker(row)));
+		String running = null;
+		for (ShelfList.Entry e : entries) {
+			if (!e.missing && e.id == active) {
+				running = e.name;
+			}
 		}
-		content.addView(row(entries.isEmpty() ? "+  add a wallpaper (hold a row later to change it)" : "+  add",
-				DIM, false, () -> openPicker(-1), null));
+		// nothing of the list is running (or the list is empty): the list is the only useful thing, show it
+		boolean open = listOpen || running == null;
+		title.setText((running == null ? "wallpapers" : running) + (open ? "  ▴" : "  ▾"));
+		if (open) {
+			for (int i = 0; i < entries.size(); ++i) {
+				final int row = i;
+				ShelfList.Entry e = entries.get(i);
+				boolean on = !e.missing && e.id == active;
+				String label = e.missing ? "✕  " + e.name + "  (missing)" : (on ? "▶  " : "·  ") + e.name;
+				content.addView(row(label, e.missing ? DIM : TEAL, on, () -> {
+					if (e.missing) {
+						openPicker(row);
+					} else {
+						listOpen = false;
+						WallpaperControlReceiver.switchTo(c, e.id);
+						Log.i(TAG, "switch -> " + e.name + " (id " + e.id + ")");
+						rebuild();
+					}
+				}, () -> openPicker(row)));
+			}
+			content.addView(row(entries.isEmpty() ? "+  add a wallpaper (hold a row later to change it)" : "+  add",
+					DIM, false, () -> openPicker(-1), null));
+		}
 
 		ShelfControls.Control[] cs = ShelfControls.controls();
 		if (cs.length > 0) {
-			content.addView(section("controls"));
+			if (open) {
+				content.addView(section("controls"));
+			}
 			for (int i = 0; i < cs.length; ++i) {
 				addControl(i, cs[i]);
 			}

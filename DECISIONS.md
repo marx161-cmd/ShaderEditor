@@ -59,3 +59,7 @@ re-derived.
 ## Process
 21. Review of an agent's build before install, and removing a wallpaper's old start triggers in the same step as moving
     it to the program host: already decided, not to be asked again.
+
+## Shelf layout (added 2026-12-25 15:58)
+22. The wallpaper list in the shelf is a dropdown under the title (running wallpaper's name); the freed room goes to
+    info and controls. (owner 12-25: "can we have the shader picker be a dropdown and use more space for info and controls")

@@ -412,3 +412,10 @@ Same as v157: `blazer-sysapp-update install com.termux.shadereditor /home/comrad
   removed, nothing left over). NOT yet seen on the phone: the automatic restart there (Android's sh is mksh).
 - Also since v159: the toybox frame file has 64 extra rows for the readout strip (see powder-spike/STATE.md);
   FrameFile needed no change.
+
+## 15:58 (2026-12-25) v161 / 2.36.35: the wallpaper list is a DROPDOWN (owner: "can we have the shader picker be a dropdown and use more space for info and controls")
+- The title now shows the RUNNING wallpaper's name + ▾. Tap the title = the picked list drops down under it (rows,
+  hold a row = picker, "+ add" as before); tap a wallpaper = switch and the list closes; tap the title again = close.
+- Closed (the state on every open of the shelf): the whole body is the running wallpaper's controls + report, with no
+  "controls" heading. If no wallpaper of the list is running, the list shows by itself.
+- Installed 15:58. His verdict: open.
