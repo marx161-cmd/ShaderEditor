@@ -29,6 +29,10 @@ import java.util.regex.Pattern;
  * <pre>
  *   #define HOST_PROGRAM &lt;command line&gt;      run by Termux's sh (HOME / PREFIX / PATH of Termux), "~/" = Termux home
  * </pre>
+ * The program may live ANYWHERE ShaderEditor can reach (owner 2026-12-25: programs "need to be accessible from
+ * ShaderEditor and run as ShaderEditor sidecar"; "they weren't mandatory inside Termux"; "ShaderEditor is also
+ * Termux"): an absolute path (/data/local/tmp/..., /data/data/com.termux/files/home/.shader/programs/...), "~/..." or
+ * a name on Termux's PATH. Nothing here depends on where it lives; only the log / pid files are in ~/.shader/programs.
  * Rules: one program at a time (the live wallpaper's); the next wallpaper declaring the SAME command line keeps it
  * running; a program that ends by itself is started again by the feed's stale wake-up (SimFeed, at most every 15 s,
  * instead of the Cybersyn trigger) or by the shelf's restart button. Output: ~/.shader/programs/&lt;key&gt;.log (replaced

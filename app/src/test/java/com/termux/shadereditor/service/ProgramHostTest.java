@@ -29,6 +29,11 @@ public class ProgramHostTest {
 		assertNull(ProgramHost.parse("#define HOST_PROGRAM   // nothing\n"));
 		assertNull(ProgramHost.parse("// #define HOST_PROGRAM x\n"));
 		assertNull(ProgramHost.parse("#define HOST_PROGRAMX y\n"));
+		// anywhere ShaderEditor can reach (owner 2026-12-25): absolute paths outside the Termux home stay as written
+		assertEquals("/data/local/tmp/mind/mind-brain --npu", ProgramHost.parse(
+				"#define HOST_PROGRAM /data/local/tmp/mind/mind-brain --npu\n"));
+		assertEquals("/data/data/com.termux/files/home/.shader/programs/toybox", ProgramHost.parse(
+				"#define HOST_PROGRAM /data/data/com.termux/files/home/.shader/programs/toybox\n"));
 	}
 
 	@Test
@@ -41,6 +46,9 @@ public class ProgramHostTest {
 	public void wrapperArgs() {
 		List<String> a = ProgramHost.wrapperArgs("/system/bin/sh", "/system/bin/setsid", "/t/sh",
 				new File("/p/x.pid"), "run me");
+		List<String> abs = ProgramHost.wrapperArgs("/system/bin/sh", "/system/bin/setsid", "/t/sh",
+				new File("/p/x.pid"), "/data/local/tmp/b/brain --x");
+		assertEquals("/data/local/tmp/b/brain --x", abs.get(7));   // passed through untouched
 		assertEquals(List.of("/system/bin/sh", "-c", ProgramHost.WRAPPER, ProgramHost.MARKER, "/p/x.pid",
 				"/system/bin/setsid", "/t/sh", "run me"), a);
 	}

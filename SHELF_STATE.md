@@ -250,3 +250,29 @@ Declaration, one line in the shader:
   /home/comrade/tmp_flash/way-back/ShaderEditor-v156-2.36.30.apk` (the installed v156), then RELOAD_WALLPAPER; never
   `rollback`.
 - Code: master is untouched; the branch can simply be dropped.
+
+## 2026-12-25 ~13:45 OWNER DECISION: programs are ShaderEditor SIDECARS, not Termux programs
+His words: the programs "need to be accessible from ShaderEditor and run as ShaderEditor sidecar"; "they weren't
+mandatory inside Termux"; "ShaderEditor is also Termux" (package com.termux.shadereditor, same UID 1000 and same
+SELinux label system_app as Termux: access to Termux files from the app is NOT an open point).
+- Consequence (built, commit "program host: sidecar paths"): HOST_PROGRAM takes ANY path ShaderEditor can reach:
+  `~/...` (Termux home), an absolute path (`/data/local/tmp/...` for the model brains,
+  `/data/data/com.termux/files/home/.shader/programs/...` = a ShaderEditor folder), or a name on Termux's PATH. The
+  host passes the command line through untouched; nothing in it assumes the Termux home (only its own log / pid files
+  live in `~/.shader/programs/`). Termux's shell + environment stay (they are ShaderEditor's family).
+- Tested on comrade: ProgramHostTest (absolute paths outside the Termux home parse and pass through unchanged) and the
+  wrapper test with an absolute program outside any home (`PROG=<scratch>/outside/fakebrain`): ended by stdin close
+  and by SIGKILL of the pipe holder, group gone, bash + busybox sh.
+- What the existing brains need at run time (read on comrade only, nothing moved or rebuilt):
+  - Rust brains are NDK builds (aarch64-linux-android26, `.cargo/config.toml` in shader-rust-inproc). The one phone
+    build on comrade, `shader-rust-threebody/target/aarch64-linux-android/release/threebody-brain`, needs only
+    bionic's libc / libm / libdl: runs as a sidecar as it is, from wherever it lies.
+  - orrery brain (Rust, `~/orrery-brain/rust/orrery-brain --log`): started today by `ensure_brain.sh`, which sources
+    `~/orrery-brain/pilot.env` (planner mode, live block, NPU dispatch dir). As a sidecar: HOST_PROGRAM must run it
+    with that env (e.g. a two-line start script that sources pilot.env and execs the binary), and its in-process NPU
+    planner needs the dispatch libs + linker namespace rule (`/data/local/tmp` = unrestricted namespace,
+    docs-consolidated/90-ai-projects.md); the old Cybersyn autostart must go at the same time (or two brains).
+  - Python brains (ringbox `brain.py`, older orrery): need Termux's python + numpy: fine as a sidecar (Termux route
+    stays), via `~/../usr/bin/python3 ~/.../brain.py` or a start script.
+  - Model brains in `/data/local/tmp` (mind-brain etc.): absolute path works; they need their own libs next to them
+    as today (not checked in detail here).
