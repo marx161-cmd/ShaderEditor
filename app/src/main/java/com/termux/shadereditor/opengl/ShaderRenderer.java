@@ -174,6 +174,9 @@ public class ShaderRenderer implements GLSurfaceView.Renderer {
 
 	// Called by the view after the GL thread paused.
 	public void pause() {
+		synchronized (this) {
+			statLastNs = 0;   // the hidden gap is not a frame interval
+		}
 		feedShown = false;
 		SimFeed f = simFeed;
 		if (f != null) {
@@ -310,8 +313,34 @@ public class ShaderRenderer implements GLSurfaceView.Renderer {
 		resetFps();
 	}
 
+	// v156 WALLPAPER SHELF live row: frames drawn + intervals since the shelf last asked (GL thread writes).
+	private long statLastNs, statFrames, statSumNs, statMaxNs;
+
+	/** {frames, sum of frame intervals ns, longest interval ns} since the last call; resets the counters. */
+	public synchronized long[] takeFrameStats() {
+		long[] r = {statFrames, statSumNs, statMaxNs};
+		statFrames = 0;
+		statSumNs = 0;
+		statMaxNs = 0;
+		return r;
+	}
+
+	private synchronized void countFrame() {
+		long t = System.nanoTime();
+		if (statLastNs > 0) {
+			long d = t - statLastNs;
+			++statFrames;
+			statSumNs += d;
+			if (d > statMaxNs) {
+				statMaxNs = d;
+			}
+		}
+		statLastNs = t;
+	}
+
 	@Override
 	public void onDrawFrame(GL10 gl) {
+		countFrame();
 		if (sourceChanged && !freshContext) {
 			reloadInPlace();
 		}
@@ -458,6 +487,20 @@ public class ShaderRenderer implements GLSurfaceView.Renderer {
 			int n = com.termux.shadereditor.service.ShaderControls.count(i);
 			for (ProgramBindings pb : bindings) {
 				pb.setInt(names[i], n);
+			}
+		}
+		// v156 WALLPAPER SHELF controls: "uniform int|float u_ctl_<id>" = the value set on the shelf (values only,
+		// never a recompile)
+		var controls = com.termux.shadereditor.service.ShelfControls.controls();
+		for (int i = 0; i < controls.length; ++i) {
+			float v = com.termux.shadereditor.service.ShelfControls.value(i);
+			boolean slider = controls[i].kind == com.termux.shadereditor.service.ShelfControls.SLIDER;
+			for (ProgramBindings pb : bindings) {
+				if (slider) {
+					pb.setFloat(controls[i].uniform, v);
+				} else {
+					pb.setInt(controls[i].uniform, Math.round(v));
+				}
 			}
 		}
 	}

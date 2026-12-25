@@ -11,6 +11,8 @@ import com.termux.shadereditor.app.ShaderEditorApp;
 import com.termux.shadereditor.database.DataRecords;
 import com.termux.shadereditor.database.Database;
 import com.termux.shadereditor.service.ShaderWallpaperService;
+import com.termux.shadereditor.service.ShelfList;
+import com.termux.shadereditor.service.WallpaperShelf;
 
 /**
  * Switch or reload the wallpaper shader from a shell (scope.md 2026-10-23, v112), no editor taps:
@@ -23,6 +25,9 @@ import com.termux.shadereditor.service.ShaderWallpaperService;
  * it makes itself the live wallpaper first.
  * v131 debug: -a com.termux.shadereditor.action.KEEP_RENDERING [--ez on true|false] keeps the wallpaper rendering while
  * hidden (screen off, app on top); no extra = toggle. Memory only, off again after a reboot. Senders need WRITE_SECURE_SETTINGS (adb shell, UID 1000 = Termux).
+ * v156 WALLPAPER SHELF (SHELF_STATE.md): -a com.termux.shadereditor.action.TOGGLE_SHELF [--ez open true|false] opens /
+ * closes the pull-out shelf (sent by the Lawnchair edge dock's shader tile); -a com.termux.shadereditor.action.SHELF_ADD
+ * --es shader <file name> appends that shader to the shelf's picked list (scripts, the one-time dock migration).
  */
 public class WallpaperControlReceiver extends BroadcastReceiver {
 	public static final String ACTION_SET =
@@ -31,6 +36,10 @@ public class WallpaperControlReceiver extends BroadcastReceiver {
 			"com.termux.shadereditor.action.RELOAD_WALLPAPER";
 	public static final String ACTION_KEEP =
 			"com.termux.shadereditor.action.KEEP_RENDERING";
+	public static final String ACTION_TOGGLE_SHELF =
+			"com.termux.shadereditor.action.TOGGLE_SHELF";
+	public static final String ACTION_SHELF_ADD =
+			"com.termux.shadereditor.action.SHELF_ADD";
 	private static final String TAG = "WallpaperControl";
 
 	@Override
@@ -38,6 +47,29 @@ public class WallpaperControlReceiver extends BroadcastReceiver {
 		String action = intent.getAction();
 		long current = ShaderEditorApp.preferences.getWallpaperShader();
 		long id;
+		if (ACTION_TOGGLE_SHELF.equals(action)) {
+			if (intent.hasExtra("open")) {
+				WallpaperShelf.setOpen(context, intent.getBooleanExtra("open", false));
+			} else {
+				WallpaperShelf.toggle(context);
+			}
+			result(0);
+			return;
+		}
+		if (ACTION_SHELF_ADD.equals(action)) {
+			String name = intent.getStringExtra("shader");
+			long sid = name == null ? -1 : findByName(context, name);
+			if (sid < 1) {
+				Log.w(TAG, "SHELF_ADD: no shader named " + name);
+				result(1);
+				return;
+			}
+			ShelfList.put(context, -1, sid, name.endsWith(".glsl") ? name.substring(0, name.length() - 5) : name);
+			WallpaperShelf.listChanged();
+			Log.i(TAG, "SHELF_ADD -> " + name + " (id " + sid + ")");
+			result(0);
+			return;
+		}
 		if (ACTION_KEEP.equals(action)) {
 			boolean on = intent.hasExtra("on")
 					? intent.getBooleanExtra("on", false)
@@ -67,7 +99,14 @@ public class WallpaperControlReceiver extends BroadcastReceiver {
 			result(1);
 			return;
 		}
-		if (id != current) {
+		switchTo(context, id);
+		Log.i(TAG, action.substring(action.lastIndexOf('.') + 1) + " -> shader " + id);
+		result(0);
+	}
+
+	/** SET_WALLPAPER's path, also used by the shelf's rows (main thread). */
+	public static void switchTo(Context context, long id) {
+		if (id != ShaderEditorApp.preferences.getWallpaperShader()) {
 			ShaderEditorApp.preferences.setWallpaperShader(id);   // the engine's listener loads it
 		} else {
 			ShaderWallpaperService.reloadShader();
@@ -75,8 +114,6 @@ public class WallpaperControlReceiver extends BroadcastReceiver {
 		if (!ShaderWallpaperService.isRunning()) {
 			becomeLiveWallpaper(context);   // e.g. after an app install reset it to the image
 		}
-		Log.i(TAG, action.substring(action.lastIndexOf('.') + 1) + " -> shader " + id);
-		result(0);
 	}
 
 	// Only ordered broadcasts carry a result (Termux's am sends unordered ones).
@@ -100,15 +137,8 @@ public class WallpaperControlReceiver extends BroadcastReceiver {
 	}
 
 	private static long findByName(Context context, String name) {
-		String want = name.endsWith(".glsl")
-				? name.substring(0, name.length() - 5)
-				: name;
-		for (DataRecords.ShaderInfo info : Database.getInstance(context)
-				.getDataSource().shader.getShaders(false)) {
-			if (want.equals(info.name())) {
-				return info.id();
-			}
-		}
-		return -1;
+		DataRecords.ShaderInfo info = ShelfList.byName(Database.getInstance(context)
+				.getDataSource().shader.getShaderNames(), name);   // v156: names only, no thumbnails
+		return info == null ? -1 : info.id();
 	}
 }

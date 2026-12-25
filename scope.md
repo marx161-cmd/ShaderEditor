@@ -822,3 +822,14 @@ closely as two consecutive saves without a load (66.5 % vs 66.3 % within 0.02 at
   music), route change, SONG_CALIBRATE (needs the operator: a song + a quiet room), a `song_` shader as the live
   wallpaper (the self-check uses the same BuiltinSongUniforms + GlDevice code in its own context), live-mode detectors
   against real music. No shader in ~/shaders was added or changed.
+
+## 2026-12-25 ~02:30 v156 WALLPAPER SHELF (owner's design, go given 2026-12-25 ~02:30)
+- Decisions: `~/builds/android/powder-spike/STATE.md` "2026-12-25 02:10: controls shelf" (+ 02:20 / 02:25 / 02:28 notes).
+  Built state, format, what is verified and open: `SHELF_STATE.md` in this repo.
+- Overlay window owned by the app (service/WallpaperShelf): his picked wallpapers (ShelfList, prefs `wallpaper_shelf`,
+  by shader id + last name), the live wallpaper's `SHELF_CHOICE_ / SHELF_SLIDER_ / SHELF_TOGGLE_` controls as
+  `u_ctl_<id>` uniform values (ShelfControls), its `SHELF_STATUS` text, and a live row (fps / frame time / GPU % + UID
+  1000 share / clock / temperatures / memory / NPU, btop's maths, read only while open). Toggle intent TOGGLE_SHELF
+  (Lawnchair's dock tile), SHELF_ADD to append rows. Closes when the wallpaper is hidden, on screen off, outside tap.
+- The Lawnchair dock's own shader page (ShaderMenu) is deleted; its 10 slots were migrated into the shelf list.
+

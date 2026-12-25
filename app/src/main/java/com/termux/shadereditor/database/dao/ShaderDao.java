@@ -124,6 +124,27 @@ public class ShaderDao {
 		return shaders;
 	}
 
+	/**
+	 * v156 WALLPAPER SHELF: every shader's id, name and modification time, newest first, WITHOUT thumbnails
+	 * (getShaders reads one PNG per shader; the shelf's picker only needs the names).
+	 */
+	public synchronized List<DataRecords.ShaderInfo> getShaderNames() {
+		sync();
+		List<DataRecords.ShaderInfo> shaders = new ArrayList<>();
+		for (long id : ids()) {
+			File file = fileOf(id);
+			if (file != null) {
+				shaders.add(new DataRecords.ShaderInfo(id, nameOf(file),
+						formatTime(file.lastModified()), null));
+			}
+		}
+		// "yyyy-MM-dd HH:mm:ss" sorts lexicographically.
+		shaders.sort(Comparator.comparing(
+				(DataRecords.ShaderInfo s) -> s.modified() == null ? "" : s.modified())
+				.reversed());
+		return shaders;
+	}
+
 	@Nullable
 	public synchronized DataRecords.Shader getRandomShader() {
 		sync();

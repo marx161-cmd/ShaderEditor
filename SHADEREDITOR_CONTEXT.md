@@ -96,6 +96,22 @@ Example: `compute_test.glsl` in the repo root (particles + atomic splat).
 
 Split the shader on `==...==` lines into (preamble + each section body), prepend `#version 100` (ES2) or `#version 300 es` (ES3), run `glslangValidator -S frag` on each, and fix every ERROR. (`/usr/bin/glslangValidator` is on comrade.)
 
+## Wallpaper shelf controls (v156, 2026-12-25; full state: `SHELF_STATE.md`)
+
+The shelf (pull-out panel, opened from the edge dock's wallpaper tile) shows controls the LIVE wallpaper declares, one
+line each, source order, max 16. They only set uniform VALUES every frame (no recompile); never `#ifdef` on them and
+never branch whole code paths on them (PowerVR rule): pick by index with `mix`/`step`, scale by the toggle.
+```glsl
+#define SHELF_CHOICE_elem Element: sand | water | stone   // uniform int   u_ctl_elem;  (0 = first)
+#define SHELF_SLIDER_speed Speed: 0 3 1                    // uniform float u_ctl_speed; (min max start)
+#define SHELF_TOGGLE_stripes Stripes: on                   // uniform int   u_ctl_stripes; (0/1, ": on" = starts on)
+#define SHELF_STATUS mybrain.status                        // text shown in the shelf (bare name = ~/.shader/feeds/)
+```
+`<id>`: letters/digits, starts with a letter, no `__`. Label/option text: letters, digits, spaces, `_ - . , : | / + * % ( )`
+(`_` shows as a space; no quotes/apostrophes/non-ASCII). Without SHELF_STATUS a `FEED <name>` shader's
+`~/.shader/feeds/<name>.status` is shown. Values are remembered per shader. Example: `shelf_test.glsl`
+(shader-backdrop `phone-import/shelf_test/`).
+
 ## Shader vs app changes
 
 - A new shader is just text — save it as `~/shaders/<name>.glsl` in Termux home (`/data/data/com.termux/files/home/shaders/`); it shows up in the app's shader list on the next refresh (since 2026-10-10, v95: that folder IS the shader store, not shaders.db). No build. Edits to an existing file are picked up by the app's "update wallpaper" button.

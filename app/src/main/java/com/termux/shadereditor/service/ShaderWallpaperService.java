@@ -73,6 +73,20 @@ public class ShaderWallpaperService extends WallpaperService {
 		}
 	}
 
+	/** v156 WALLPAPER SHELF live row: the live (non-preview) engine's frame counters, null when none draws. */
+	@Nullable
+	public static long[] takeFrameStats() {
+		ShaderWallpaperEngine e = engine;
+		ShaderView v = e == null || e.isPreview() ? null : e.view;
+		return v == null ? null : v.getRenderer().takeFrameStats();
+	}
+
+	/** v156: is the live wallpaper on screen right now. */
+	public static boolean isShown() {
+		ShaderWallpaperEngine e = engine;
+		return e != null && !e.isPreview() && e.shownNow;
+	}
+
 	public static void setRenderMode(int renderMode) {
 		if (engine != null) {
 			engine.setRenderMode(renderMode);
@@ -125,6 +139,9 @@ public class ShaderWallpaperService extends WallpaperService {
 		public void onDestroy() {
 			super.onDestroy();
 			ShaderControls.hide(ShaderWallpaperService.this);   // CONTROL NOTIFICATION (v116)
+			if (!isPreview()) {
+				WallpaperShelf.wallpaperVisible(false);   // v156: the shelf closes with the wallpaper
+			}
 			// Unregister listener to prevent memory leaks.
 			ShaderEditorApp.preferences.getSharedPreferences()
 					.unregisterOnSharedPreferenceChangeListener(this);
@@ -143,6 +160,7 @@ public class ShaderWallpaperService extends WallpaperService {
 			if (!isPreview()) {
 				ShaderControls.setVisible(visible);
 				KnockDetector.setVisible(ShaderWallpaperService.this, visible);   // v124 body knocks
+				WallpaperShelf.wallpaperVisible(visible);   // v156: hidden (app opened, screen off) = shelf closes
 			}
 			shownNow = visible;
 			applyRunState();
@@ -262,6 +280,9 @@ public class ShaderWallpaperService extends WallpaperService {
 				if (!isPreview()) {
 					KnockDetector.setWanted(ShaderWallpaperService.this, src.contains("knockCount"));   // v133
 					ShaderControls.update(ShaderWallpaperService.this, src);   // BUTTON_ lines (v116)
+					ShelfControls.update(ShaderWallpaperService.this,
+							ShaderEditorApp.preferences.getWallpaperShader(), src);   // SHELF_ lines (v156)
+					WallpaperShelf.sourceChanged();
 				}
 			}
 		}
