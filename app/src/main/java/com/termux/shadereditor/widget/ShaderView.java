@@ -110,6 +110,7 @@ public class ShaderView extends GLSurfaceView {
 			}
 		}
 		renderer.setFeed(name, exports);
+		renderer.setFrameFile(com.termux.shadereditor.opengl.FrameFile.parse(src));   // v159 FRAME_FILE
 	}
 
 	public static boolean parseKeepState(String src) {

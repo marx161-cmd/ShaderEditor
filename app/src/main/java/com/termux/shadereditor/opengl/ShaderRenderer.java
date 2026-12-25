@@ -116,6 +116,9 @@ public class ShaderRenderer implements GLSurfaceView.Renderer {
 	private int surfaceWidth;
 	private int surfaceHeight;
 	private volatile SimFeed simFeed;   // "#define FEED <name>" (v113)
+	private volatile FrameFile frameFile;   // "#define FRAME_FILE <sampler> <file>" (v159, toybox)
+	private volatile boolean frameFileDropped;   // the old one's texture is deleted on the GL thread
+	private FrameFile frameFileOld;
 	// FPS_CAP frames (v114): the vsync the pacer requested this frame for; each frame is presented at that vsync +
 	// PRESENT_LATENCY_NS (eglPresentationTimeANDROID), so frames land evenly spaced instead of 1..4 vsyncs apart,
 	// and the feed is sampled for that same moment. 0 = not paced (present as soon as possible).
@@ -164,6 +167,46 @@ public class ShaderRenderer implements GLSurfaceView.Renderer {
 		}
 	}
 
+	/** v159: the FRAME_FILE line of the source ({sampler, path}) or null; same line = keep the running one. */
+	public void setFrameFile(String[] decl) {
+		FrameFile f = frameFile;
+		if (decl == null) {
+			if (f != null) {
+				frameFile = null;
+				dropFrameFile(f);
+			}
+		} else if (f == null || !f.getSampler().equals(decl[0]) || !f.getPath().equals(decl[1])) {
+			frameFile = new FrameFile(decl[0], decl[1]);
+			if (f != null) {
+				dropFrameFile(f);
+			}
+		}
+	}
+
+	private synchronized void dropFrameFile(FrameFile f) {
+		if (frameFileOld != null && frameFileOld != f) {
+			frameFileOld.releaseGl(null);   // two drops before a frame: the first one's texture leaks with nothing
+		}
+		frameFileOld = f;
+		frameFileDropped = true;
+	}
+
+	private void applyFrameFile(List<ProgramBindings> bindings, long nowNs) {
+		if (frameFileDropped) {
+			synchronized (this) {
+				if (frameFileOld != null) {
+					frameFileOld.releaseGl(device);
+					frameFileOld = null;
+				}
+				frameFileDropped = false;
+			}
+		}
+		FrameFile ff = frameFile;
+		if (ff != null) {
+			ff.apply(device, bindings, nowNs);
+		}
+	}
+
 	public void setPacedFrame(long frameTimeNanos) {
 		pacedFrameNs = frameTimeNanos;
 	}
@@ -206,6 +249,10 @@ public class ShaderRenderer implements GLSurfaceView.Renderer {
 		SimFeed f = simFeed;
 		if (f != null) {
 			f.releaseGl(null);           // the old context took its PBOs/FBO with it
+		}
+		FrameFile ff = frameFile;
+		if (ff != null) {
+			ff.releaseGl(null);          // v159: and the frame texture
 		}
 		device.resetState();
 		device.disable(GLES20.GL_CULL_FACE);
@@ -266,6 +313,10 @@ public class ShaderRenderer implements GLSurfaceView.Renderer {
 		SimFeed f = simFeed;
 		if (f != null) {
 			f.releaseGl(device);
+		}
+		FrameFile ff = frameFile;
+		if (ff != null) {
+			ff.releaseGl(device);        // v159: re-created (and fully uploaded) on the next frame
 		}
 		builtinUniforms.release();
 		renderPipeline.releaseTargets();
@@ -402,6 +453,7 @@ public class ShaderRenderer implements GLSurfaceView.Renderer {
 		}
 
 		applyButtons(frame.bindings());
+		applyFrameFile(frame.bindings(), frame.now());
 		renderPipeline.renderMainPass(frame.bindings().get(0), mainProgram);
 		renderPipeline.renderSurfacePass(
 				surfaceBindings,
@@ -459,6 +511,7 @@ public class ShaderRenderer implements GLSurfaceView.Renderer {
 		}
 
 		applyButtons(frame.bindings());
+		applyFrameFile(frame.bindings(), frame.now());
 		SimFeed feed = simFeed;
 		if (feed != null) {
 			feed.apply(frame.bindings(), presentNs > 0 ? presentNs : frame.now());

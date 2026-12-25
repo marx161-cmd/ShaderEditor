@@ -336,3 +336,51 @@ Built (plain SHELF_BUTTON controls, no new control kind, needs ShaderEditor v157
 - To push (main session): the two files above, as e.g. `~/shaders/worms-fable-v16-shelf.glsl` and
   `~/shaders/emberbox-split-v14-shelf.glsl`; they were made from comrade's sources: diff against the phone's current
   `worms-fable-v16-splat.glsl` / `emberbox-split-v14-stems.glsl` before pushing. Then put them in his picked list.
+
+## v159 / 2.36.33: FRAME FILE slot (toybox port), built 2026-12-25 ~14:40 by a Claude agent, NOT installed
+Code: `opengl/FrameFile.java` (new), wired in `opengl/ShaderRenderer.java` (`setFrameFile`, `applyFrameFile` in BOTH the
+single-pass and the multipass frame, released with the context / on in-place reload) and `widget/ShaderView.setFeed`
+(parses the line next to FEED). Test: `app/src/test/.../opengl/FrameFileTest.java`.
+
+Declaration, one line in the shader (same style as FEED / WIDGET_READOUT paths) + the sampler:
+
+    #define FRAME_FILE <sampler> <file>        e.g.  #define FRAME_FILE u_toybox toybox.frame
+    uniform sampler2D <sampler>;
+    <file>: bare name = ~/.shader/feeds/<file>, "~/..." = Termux home, "/..." absolute
+
+- File layout = the toybox core's `powder-spike/lean/src/simulation/LeanFrame.h` ("TBX1", version 1): 64-byte header
+  (magic, version, width cells, height, bytesPerCell, seq, step, rowsChanged), u32 rowSeq[height], then the rows.
+- Texture: RGBA8, (width * bytesPerCell / 4) x height (toybox: 114 x 508, 2 cells per texel), NEAREST, clamp; texture
+  row 0 = file row 0 (= the TOP of the sim box: the shader flips, see toybox.glsl).
+- Per frame (GL thread): seq odd or equal to the last uploaded = NOTHING (no copy, no GL call). Else the rows whose
+  rowSeq > last uploaded seq are copied as runs into a staging buffer, seq is checked again (moved = torn, dropped,
+  next frame), then one glTexSubImage2D per run. Size change in the header = new texture + full upload. Missing /
+  short / foreign file = unmapped, retried once a second; the sampler then stays unbound (reads black).
+- Choice: FRAME_FILE works with or without FEED and in single-pass shaders too (FEED itself is multipass only, so the
+  toybox shader uses `==image==` to get its `.in.bin` touches + SHELF block).
+- One FRAME_FILE per shader (first line wins). Same sampler + path on the next wallpaper = the texture is kept.
+
+Tested on comrade: `FrameFileTest` 4/4 (parse + path forms, header checks incl. short file, changed-row runs, and the
+REAL file written by the toybox host build: `TOYBOX_FRAME_FIXTURE=<file> ./gradlew :app:testDebugUnitTest --tests
+'*FrameFileTest'`, fixture 228x508, seq 180, 265 rows in the last write, nothing to upload after it).
+`./gradlew :app:assembleRelease` BUILD SUCCESSFUL, versionCode 159 / 2.36.33,
+`app/build/outputs/apk/release/app-release.apk`. NOT tested (phone): the GL upload itself, the texture on PowerVR,
+sampler binding next to other textures, cost per frame.
+
+Toybox on the phone (main session deploys; files on comrade):
+- ShaderEditor v159 APK (above; usual `blazer-repack-privapp ... --privileged` + `blazer-sysapp-update install`).
+- `/home/comrade/builds/android/powder-spike/lean/toybox` (aarch64, needs only libc / libm / libdl) ->
+  phone `/data/data/com.termux/files/home/toybox/toybox` (chmod 755; the path is in the shader's HOST_PROGRAM line).
+- `/home/comrade/builds/amd/shader-backdrop/phone-import/toybox/toybox.glsl` -> phone `~/shaders/toybox.glsl`.
+- Then pick it; expected: `~/.shader/programs/toybox.log` says "toybox: grid 228x508 ...", `~/.shader/feeds/toybox.frame`
+  (233,744 bytes) appears, a brick floor + sand heap shows; one finger paints; the shelf shows Element / Brush / Clear.
+
+Threebody / REBOUND sidecar prep (Job B, NOT deployed, nothing removed): see the agent report in the session; threebody
+variant `~/builds/amd/shader-backdrop/phone-import/threebody/threebody_host.glsl` (threebody v1, the FEED one; threebody2
+has no brain). Old triggers to remove in the SAME step as installing the variant: Cybersyn profile
+`ThreebodyBrainAutostart` (external_trigger `feed_threebody`, task "threebody: ensure brain"; source
+`~/builds/crossplatform/Cybersyn/examples/threebody-brain-autostart.yaml`), phone `~/.termux/tasker/threebody_ensure_brain.sh`,
+phone `~/threebody-brain/ensure_brain.sh` (manual starter; `stop_brain.sh` may stay). Phone `~/.termux/boot/` not checked.
+
+## Way back (v159)
+Same as v157: `blazer-sysapp-update install com.termux.shadereditor /home/comrade/tmp_flash/way-back/ShaderEditor-v156-2.36.30.apk`.
