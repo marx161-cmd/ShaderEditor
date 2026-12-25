@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v158: no periodic update (updatePeriodMillis 0): the live wallpaper refreshes it once a second while it is shown -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+	android:initialLayout="@layout/widget_wallpaper"
+	android:minWidth="180dp"
+	android:minHeight="40dp"
+	android:minResizeWidth="110dp"
+	android:minResizeHeight="40dp"
+	android:resizeMode="horizontal|vertical"
+	android:updatePeriodMillis="0"
+	android:widgetCategory="home_screen"/>

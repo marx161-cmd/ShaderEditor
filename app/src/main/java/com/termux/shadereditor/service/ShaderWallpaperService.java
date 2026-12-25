@@ -121,6 +121,7 @@ public class ShaderWallpaperService extends WallpaperService {
 			extends Engine
 			implements SharedPreferences.OnSharedPreferenceChangeListener {
 		private ShaderWallpaperView view;
+		private String shaderName;
 
 		@Override
 		public void onSharedPreferenceChanged(
@@ -168,6 +169,7 @@ public class ShaderWallpaperService extends WallpaperService {
 				ShaderControls.setVisible(visible);
 				KnockDetector.setVisible(ShaderWallpaperService.this, visible);   // v124 body knocks
 				WallpaperShelf.wallpaperVisible(visible);   // v156: hidden (app opened, screen off) = shelf closes
+				WallpaperWidget.wallpaperVisible(ShaderWallpaperService.this, visible);   // v158: widget ticks only while shown
 			}
 			shownNow = visible;
 			applyRunState();
@@ -290,6 +292,7 @@ public class ShaderWallpaperService extends WallpaperService {
 					ShelfControls.update(ShaderWallpaperService.this,
 							ShaderEditorApp.preferences.getWallpaperShader(), src);   // SHELF_ lines (v156)
 					WallpaperShelf.sourceChanged();
+					WallpaperWidget.sourceChanged(ShaderWallpaperService.this, shaderName, src);   // v158 widget
 					programEngine = this;                      // v157 PROGRAM HOST: start / keep / stop its program
 					ProgramHost.want(ShaderEditorApp.preferences.getWallpaperShader(), src);
 				}
@@ -317,6 +320,7 @@ public class ShaderWallpaperService extends WallpaperService {
 				ShaderEditorApp.preferences.setWallpaperShader(shader.id());
 			}
 
+			shaderName = shader.name();   // v158: the widget shows it
 			return new LegacyShaderProjectSource(shader).openSession();
 		}
 

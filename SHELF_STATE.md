@@ -276,3 +276,38 @@ SELinux label system_app as Termux: access to Termux files from the app is NOT a
     stays), via `~/../usr/bin/python3 ~/.../brain.py` or a start script.
   - Model brains in `/data/local/tmp` (mind-brain etc.): absolute path works; they need their own libs next to them
     as today (not checked in detail here).
+
+## v158 / 2.36.32: HOME-SCREEN WIDGET (plan point 6; owner: "the widget should get UI if declared"), built 2026-12-25 13:55, NOT installed
+
+Code: `service/WallpaperWidget.java` (AppWidgetProvider), `service/WidgetDecl.java` (declarations, pure),
+`res/layout/widget_wallpaper.xml`, `res/xml/widget_wallpaper.xml`, `res/drawable/widget_glass.xml` + `widget_chip.xml`.
+Add it once from the launcher's widget list ("ShaderEditor" -> "Wallpaper").
+
+Declaration lines (shader source, one each, source order, same style as the shelf's):
+
+    #define WIDGET_READOUT <Label>: <file> [<key>]   pinned readout, max 4. Shows the file's first non-empty line, or with
+                                                    <key> the rest of the first line starting with <key> (a ":" or "="
+                                                    after the key is dropped). File: bare name = ~/.shader/feeds/<file>,
+                                                    "~/..." = Termux home, "/..." absolute. Text cut at 60 characters.
+    #define WIDGET_CONTROL <id>                     a shelf control of this shader (SHELF_CHOICE / TOGGLE / BUTTON with that
+                                                    id) as a widget button, max 3. Tap = next option (wraps) / flip / one
+                                                    press: the SAME value the shelf sets (shelf and widget always agree).
+
+Example: `#define WIDGET_READOUT Score: orrery.status score` + `#define WIDGET_CONTROL autopilot`.
+
+- Look: the shelf's (dark glass #D9060A0C, 1 dp red border, red bold title, teal monospace readouts, teal outlined chips).
+- Nothing declared = only the live wallpaper's name. Tap the name = open / close the shelf (same as the dock tile).
+- UPDATES (choice: no periodic framework update, `updatePeriodMillis` 0, no service): the live wallpaper drives it.
+  While the wallpaper is VISIBLE (= the home screen, where the widget is, can be seen) a 1 s tick on one background
+  thread re-reads the readout files and pushes the views; it stops by itself when no widget exists, and does not run
+  while the wallpaper is hidden. Also pushed at every wallpaper load and every control change (shelf or widget).
+  Limit: on the lock screen or behind a see-through app the wallpaper also counts as visible (harmless: one small push
+  a second). Widget kept by the launcher across ShaderEditor restarts (last pushed text) until the next push.
+- Tested on comrade: WidgetDeclTest 4/4 (no declarations, limits 4 / 3, path forms, duplicate control, picking by key,
+  60-character cut, button text + next value for choice / toggle / button). NOT tested: everything on the phone (adding
+  it in Lawnchair, the look, the 1 s tick, taps on the buttons and the name, RemoteViews inflation).
+- No shader declares WIDGET_ lines yet.
+
+## Way back (v158)
+Same as v157: `blazer-sysapp-update install com.termux.shadereditor /home/comrade/tmp_flash/way-back/ShaderEditor-v156-2.36.30.apk`
+(installed version), then RELOAD_WALLPAPER; a placed widget then shows "can't load widget" until removed.

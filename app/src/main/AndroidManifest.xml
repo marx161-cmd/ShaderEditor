@@ -47,6 +47,18 @@
 		android:label="@string/app_name"
 		android:icon="@mipmap/ic_launcher"
 		android:theme="@style/AppTheme">
+		<!-- v158 home-screen widget: what the live wallpaper declares (WIDGET_READOUT / WIDGET_CONTROL, SHELF_STATE.md) -->
+		<receiver
+			android:name=".service.WallpaperWidget"
+			android:label="Wallpaper"
+			android:exported="true">
+			<intent-filter>
+				<action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+			</intent-filter>
+			<meta-data
+				android:name="android.appwidget.provider"
+				android:resource="@xml/widget_wallpaper"/>
+		</receiver>
 		<receiver
 			android:name=".receiver.BatteryLevelReceiver"
 			android:enabled="false"

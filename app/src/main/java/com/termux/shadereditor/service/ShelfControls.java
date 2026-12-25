@@ -121,6 +121,7 @@ public final class ShelfControls {
 
 	private static void changed() {
 		++changes;
+		WallpaperWidget.refresh();   // v158: the home-screen widget shows control values too
 	}
 
 	@Nullable
