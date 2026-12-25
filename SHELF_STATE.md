@@ -135,3 +135,10 @@ gestures and let the owner strike what should not move.
   the brain reads, ask mode) waits for the integration. Shader-only parts (worms / ember colour on tap + shelf, ink pet,
   the general restart button) do not depend on it.
 - Parked pieces (text / photo / button control kinds, interim .ctl file): branch `ask-mode-parked` c053127; what exists and what is missing: `~/builds/amd/mind-net/STATE.md` "ASK MODE — PARKED 2026-12-25 03:33".
+
+## 2026-12-25 13:24 OWNER DECISION: the shelf becomes a standard for our apps, built PER APP
+- He wants the pull-out shelf in more of our apps (named: Plenum = its last window in the shelf; extra menu points and
+  the i3 menu for another app, name unclear from dictation: "Diana", to be confirmed).
+- NO shared shelf module. Each app gets its own shelf, linked to that app as directly as possible (Claude proposed a
+  shared module; he said no). Do not reopen.
+- Nothing built for other apps yet; no go for agents yet.
