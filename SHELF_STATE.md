@@ -80,6 +80,20 @@ emberbox-split-v14-stems (388), binary_orrery_feed (294). Copy of the old prefs 
   `dumpsys window`: `WallpaperShelf` window, UID 1000, TYPE_APPLICATION_OVERLAY, gravity END|CENTER, isOnScreen=true,
   isVisible=true, has surface; closed by `--ez open false` at 02:34:04, window gone. The 1 s tick ran (sysfs reads seen).
 - Picked list seeded: all 10 names found, ids stored.
+- Lawnchair `16.Dev.(8ef4dbf)` installed 02:49:32 (user app, `adb install -r`; same signer as before; grants
+  WRITE_SECURE_SETTINGS + DUMP and overlay permission kept; still the home app; wallpaper still ShaderEditor). Dock tile
+  = TOGGLE_SHELF (Lawnchair `acc86b2`). The tile tap itself is NOT tested (no taps allowed on his screen).
+- Removed on the phone 02:50: `~/bin/shader-menu-sync` (+ 2 .bak copies), `~/.termux/tasker/shader-menu-sync.sh`,
+  Lawnchair `shared_prefs/shader_menu.xml`; copies in `/home/comrade/tmp_flash/way-back/shader-menu-sync-20261225/` and
+  `/home/comrade/tmp_flash/way-back/lawnchair-shader_menu-20261225.xml`. The Cybersyn task "Shaders: refresh dock list"
+  (id 210) still exists: Cybersyn has no delete command; delete it in the Cybersyn app (it has nothing left to run).
+
+## Way back
+
+- ShaderEditor: `blazer-sysapp-update install com.termux.shadereditor /home/comrade/tmp_flash/way-back/ShaderEditor-v155-2.36.29.apk`
+  (then RELOAD_WALLPAPER; never `rollback`).
+- Lawnchair: `BLAZER_SYSAPP_INSTALL_OK=1 adb -s 100.69.13.12:5555 install -r -d /home/comrade/tmp_flash/way-back/Lawnchair-16.Dev.6bf7100-20261127-installed.apk`
+  (the old shader page would be empty: its prefs file was deleted).
 
 ## NOT verified (only his hands / eyes)
 
