@@ -179,6 +179,16 @@ public final class WallpaperShelf {
 		TextView title = text("wallpapers", RED, 15);
 		title.setTypeface(Typeface.DEFAULT_BOLD);
 		head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+		// v157: RESTART the running wallpaper (fixed part, every wallpaper): reload its source + restart its program
+		TextView restart = text("⟳", TEAL, 18);
+		restart.setPadding(dp(12), dp(2), dp(4), dp(2));
+		restart.setOnClickListener(v -> {
+			v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+			Log.i(TAG, "restart the running wallpaper");
+			ProgramHost.restart();
+			WallpaperControlReceiver.switchTo(c, ShaderEditorApp.preferences.getWallpaperShader());
+		});
+		head.addView(restart);
 		TextView x = text("✕", TEAL, 18);
 		x.setPadding(dp(12), dp(2), dp(4), dp(2));
 		x.setOnClickListener(v -> {
@@ -535,6 +545,77 @@ public final class WallpaperShelf {
 					}
 				});
 				content.addView(bar);
+				break;
+			}
+			case ShelfControls.BUTTON: {   // v157: momentary; the value counts presses (kept), the shader / program acts on a change
+				LinearLayout r = new LinearLayout(c);
+				r.setOrientation(LinearLayout.HORIZONTAL);
+				r.setGravity(Gravity.CENTER_VERTICAL);
+				r.addView(label(ctl.label), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+				r.addView(chip("press", false, () -> ShelfControls.press(c, i)));
+				content.addView(r);
+				break;
+			}
+			case ShelfControls.TEXT: {     // v157: text field + "send" (the value changes only on send, never per key)
+				content.addView(label(ctl.label));
+				LinearLayout r = new LinearLayout(c);
+				r.setOrientation(LinearLayout.HORIZONTAL);
+				r.setGravity(Gravity.CENTER_VERTICAL);
+				EditText field = new EditText(c);
+				if (ctl.hint != null && !ctl.hint.isEmpty()) {
+					field.setHint(ctl.hint);
+				}
+				field.setHintTextColor(DIM);
+				field.setTextColor(TEAL);
+				field.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+				field.setSingleLine(true);
+				field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+				field.setImeOptions(EditorInfo.IME_ACTION_SEND);
+				field.setBackgroundTintList(ColorStateList.valueOf(DIM));
+				field.setText(ShelfControls.text(i));
+				field.setOnTouchListener((tv, ev) -> {
+					if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+						setFocusable(true);   // the window takes focus only for typing
+					}
+					return false;
+				});
+				Runnable send = () -> {
+					ShelfControls.setText(c, i, field.getText().toString().trim());
+					Log.i(TAG, "text " + ctl.id + " sent (" + field.getText().length() + " chars)");
+					hideKeyboard();
+					setFocusable(false);
+				};
+				field.setOnEditorActionListener((tv, action, ev) -> {
+					if (action == EditorInfo.IME_ACTION_SEND || action == EditorInfo.IME_ACTION_DONE) {
+						send.run();
+						return true;
+					}
+					return false;
+				});
+				r.addView(field, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+				r.addView(chip("send", false, send));
+				content.addView(r);
+				break;
+			}
+			case ShelfControls.IMAGE: {    // v157: photo picker (ShelfPhotoActivity copies it) + clear
+				LinearLayout r = new LinearLayout(c);
+				r.setOrientation(LinearLayout.HORIZONTAL);
+				r.setGravity(Gravity.CENTER_VERTICAL);
+				String path = ShelfControls.text(i);
+				r.addView(label(ctl.label + (path.isEmpty() ? "  (none)" : "  ✓")),
+						new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+				r.addView(chip("pick", false, () -> {
+					Log.i(TAG, "photo picker for " + ctl.id);
+					ShelfPhotoActivity.start(c, ShelfControls.shaderId(), ctl.id);
+					close();   // the picker hides the wallpaper anyway; reopen the shelf after picking
+				}));
+				if (!path.isEmpty()) {
+					r.addView(chip("clear", false, () -> {
+						ShelfControls.setText(c, i, "");
+						rebuild();
+					}));
+				}
+				content.addView(r);
 				break;
 			}
 			default: {

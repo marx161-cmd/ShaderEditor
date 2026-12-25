@@ -1,4 +1,8 @@
-# Wallpaper shelf -- state (ShaderEditor v156 / 2.36.30)
+# Wallpaper shelf -- state (ShaderEditor v156 / 2.36.30 installed; v157 / 2.36.31 BUILT on branch `shelf-inputs-host`, NOT installed)
+
+> **v157 (2026-12-25 13:33, branch `shelf-inputs-host`, not on master, not on the phone):** the shelf's remaining input
+> kinds (text / photo / button), a restart button, control values in the `.in.bin` input block, and the PROGRAM HOST.
+> Section "v157" at the end of this file; everything above it describes v156 as installed.
 
 Design (closed decisions): `~/builds/android/powder-spike/STATE.md`, section "2026-12-25 02:10: controls shelf" and the
 02:20 / 02:25 / 02:28 notes under it. Built by a Claude agent on 2026-12-25 after the owner's go (~02:30); APK built 02:31, installed 02:32.
@@ -142,3 +146,107 @@ gestures and let the owner strike what should not move.
 - NO shared shelf module. Each app gets its own shelf, linked to that app as directly as possible (Claude proposed a
   shared module; he said no). Do not reopen.
 - Nothing built for other apps yet; no go for agents yet.
+
+## v157 / 2.36.31 (branch `shelf-inputs-host`, built 2026-12-25 13:33 by a Claude agent; NOT installed, NOT on master)
+
+APK: `app/build/outputs/apk/release/app-release.apk` (signed with the usual release key; still needs
+`blazer-repack-privapp ... --privileged` + `blazer-sysapp-update install` like every build). Plan it follows:
+`~/builds/android/powder-spike/STATE.md` "2026-12-25 ~03:40-03:50", points 1, 2, 3.
+
+### 1. Shelf inputs (finished from branch `ask-mode-parked` c053127)
+
+New declaration lines (same rules as above: id letters / digits, no `__`, no quotes, ASCII):
+
+    #define SHELF_TEXT_<id>   <Label>[: <hint>]   text field + "send"; no uniform (GLSL has no strings)
+    #define SHELF_IMAGE_<id>  <Label>             "pick" opens the system photo picker, "clear" drops it
+                                                   -> uniform int u_ctl_<id>  (1 = a photo is set)
+    #define SHELF_BUTTON_<id> <Label>             "press" -> uniform int u_ctl_<id> = presses so far (kept per shader);
+                                                   a shader / program acts when the count changes
+
+- TEXT: the value changes only on "send" (or the keyboard's send key), never per keystroke.
+- IMAGE: `ShelfPhotoActivity` (invisible) opens the picker; the shelf closes first (the picker hides the wallpaper
+  anyway: reopen it after picking). The photo is copied as JPEG, long side at most 1024 px, EXIF rotation applied, to
+  `~/.shader/feeds/<feed>.<id>.jpg` (`shader<n>.<id>.jpg` without a FEED); a photo picked after the wallpaper changed
+  is dropped. Only the PATH travels (plan point 3).
+- RESTART: a `⟳` in the shelf's head (every wallpaper): restarts the wallpaper's program (if it has one) and reloads its
+  source (same path as RELOAD_WALLPAPER).
+- Values for the PROGRAM: the parked `feeds/<feed>.ctl` file is REMOVED (code gone, no switch). Instead the existing
+  return file `~/.shader/feeds/<feed>.in.bin` is now input version **5** with a SHELF block (only a FEED shader has a
+  return file). The block is the LAST 4624 bytes of the file (after the FEED_EXPORT blobs), so readers of version 1..4
+  (ringbox / orrery brains walk to the blob table) are unaffected. Written inside the same seqlock as the touches,
+  rewritten only when a value changed. Layout (little endian; code `opengl/ShelfBlock.java`):
+
+      +0    u32 magic "RBS1" (0x31534252)
+      +4    u32 number of controls (0..16, source order)
+      +8    u32 change counter (bumps on every value change and every source load)
+      +12   u32 0
+      +16   16 entries x 32 bytes: char id[16] (ASCII, zero padded, cut at 15) | u32 kind | f32 value | u32 text bytes | u32 0
+      +528  16 text slots x 256 bytes, UTF-8, length in the entry, cut at 256 on a character edge
+      kind: 0 choice (index), 1 slider, 2 toggle, 3 text (text = the text), 4 image (value 1 = set, text = JPEG path),
+            5 button (value = presses so far)
+
+  Reader: `if version >= 5: block = file[len(file) - 4624:]`, check the magic.
+
+### 2. Program host (plan points 1 + 2; code `service/ProgramHost.java`)
+
+Declaration, one line in the shader:
+
+    #define HOST_PROGRAM <command line>      e.g.  #define HOST_PROGRAM ~/bin/orrery-brain --auto
+
+- Run by Termux's `sh -c` (fallback `/system/bin/sh`) with Termux's HOME / PREFIX / PATH / TMPDIR (+ LD_PRELOAD
+  libtermux-exec when present), working dir = Termux home, as ShaderEditor's UID 1000. Output (stdout + stderr) goes to
+  `~/.shader/programs/<key>.log`, replaced at every start; `<key>` = the FEED name, else `shader<id>`.
+- START when the live (non-preview) wallpaper's source declaring it is loaded (pick, SET_WALLPAPER, RELOAD, boot).
+  STOP when a wallpaper without it (or with a different command line) is loaded, or when ShaderEditor stops being the
+  wallpaper (engine destroyed). The next wallpaper with the SAME command line keeps the running program. Hidden
+  wallpaper (app on top, screen off) = the program keeps running (brains already pause on the visible flag).
+- The GUARANTEED END: the program runs under a tiny `/system/bin/sh` wrapper (`ProgramHost.WRAPPER`) whose stdin is a
+  pipe from ShaderEditor. The wrapper starts the program in its own session / process group (`/system/bin/setsid`)
+  and blocks reading stdin. Stop = ShaderEditor closes the pipe; ShaderEditor dying in ANY way (crash, force-stop,
+  SIGKILL, low-memory kill) = the kernel closes it. Either way the wrapper sends SIGTERM to the whole program group,
+  waits up to 2 s, then SIGKILL, and removes the pid file. Second net: `~/.shader/programs/<key>.pid` ("wrapperpid
+  groupid"); a new start first ends a leftover group whose wrapper is still alive (checked: its /proc cmdline holds
+  the marker `shadereditor-program`). (Android also kills an app's child processes in its cgroup when the app dies.)
+- A program that ENDS BY ITSELF is started again by the feed's stale wake-up (visible, no feed step for 3 s, at most
+  every 15 s): for a wallpaper with HOST_PROGRAM the Cybersyn trigger `feed_<name>` is NOT sent any more. Without a
+  FEED there is no wake-up: the shelf's `⟳` restarts it.
+
+### Design choices made where the plan was open (Claude agent, 2026-12-25)
+
+1. Shelf block placed at the END of `.in.bin` (not before the blobs) so the version 4 brains keep working unchanged.
+2. Declaration name `HOST_PROGRAM` (not `PROGRAM`, to avoid clashing with shader macros); free command line, run by sh.
+3. Same command line on the next wallpaper = keep running (orrery variants share one brain); otherwise stop + start.
+4. Program runs on while the wallpaper is hidden; only a wallpaper change or ShaderEditor's end stops it.
+5. Auto-restart only through the existing stale wake-up (15 s pace); no crash counter.
+6. End guarantee = stdin pipe + wrapper (no native code / no prctl): tested on comrade, see below.
+7. No duplicate check against programs started the OLD way (Termux:Boot, Cybersyn, scripts): moving a wallpaper to
+   HOST_PROGRAM means removing its old start triggers at the same time, or there will be two brains.
+8. Shelf-to-program values only for FEED shaders (they are the ones with a return file).
+
+### Verified on comrade (2026-12-25 13:33)
+
+- `./gradlew :app:testDebugUnitTest` for the new tests: ShelfBlockTest 4/4 (layout, offsets, id cut, UTF-8 cut, more
+  than 16), ProgramHostTest 4/4 (HOST_PROGRAM parse, key, wrapper argument list, pid file), ShelfControlsParseTest 2/2
+  (TEXT / IMAGE / BUTTON / old kinds).
+- `python3 -I app/src/test/scripts/program_host_wrapper_test.py <empty dir>`: the real wrapper string under bash and
+  busybox sh, program = 2 processes in its group: end by stdin close, by SIGTERM, and by SIGKILL of the process holding
+  the pipe -> group gone, wrapper gone, pid file gone (0.02-0.14 s); a program ignoring SIGTERM is SIGKILLed after ~2 s.
+- `./gradlew :app:assembleRelease` BUILD SUCCESSFUL, versionCode 157 / 2.36.31, release signer.
+
+### NOT verified (needs the phone)
+
+- Anything on the device: the new shelf rows (text field + keyboard in the overlay, photo picker round trip, press
+  chip, ⟳), the photo copy, the SHELF block seen by a real brain, `u_ctl_` values of IMAGE / BUTTON in a shader.
+- The program host on Android: mksh + toybox setsid behaviour (tested with bash / busybox only), exec of Termux
+  binaries from ShaderEditor's process (same UID 1000 / system_app; SELinux permissive today), the end on a real
+  force-stop / crash, the libtermux-exec preload. No wallpaper declares HOST_PROGRAM yet, so installing v157 changes
+  nothing for the existing wallpapers except: their `.in.bin` grows by 4624 bytes and says version 5.
+- Not built: the tap binding for worms / ember colour (NEXT ROUND: needs the per-wallpaper gesture list and the
+  owner's strikes first), moving any brain to HOST_PROGRAM, the home-screen widget (plan point 6).
+
+### Way back
+
+- Not installed. If installed and bad: `blazer-sysapp-update install com.termux.shadereditor
+  /home/comrade/tmp_flash/way-back/ShaderEditor-v156-2.36.30.apk` (the installed v156), then RELOAD_WALLPAPER; never
+  `rollback`.
+- Code: master is untouched; the branch can simply be dropped.

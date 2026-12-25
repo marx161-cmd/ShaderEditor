@@ -493,6 +493,9 @@ public class ShaderRenderer implements GLSurfaceView.Renderer {
 		// never a recompile)
 		var controls = com.termux.shadereditor.service.ShelfControls.controls();
 		for (int i = 0; i < controls.length; ++i) {
+			if (!controls[i].hasUniform()) {
+				continue;   // v157: a TEXT control is for the brain only (GLSL has no strings)
+			}
 			float v = com.termux.shadereditor.service.ShelfControls.value(i);
 			boolean slider = controls[i].kind == com.termux.shadereditor.service.ShelfControls.SLIDER;
 			for (ProgramBindings pb : bindings) {

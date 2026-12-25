@@ -2,6 +2,7 @@ package com.termux.shadereditor.service;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -13,23 +14,34 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * v156 WALLPAPER SHELF controls (ShaderEditor SHELF_STATE.md): what the live wallpaper's source declares, one line each,
- * in source order (max {@link #MAX}). Label = text before the colon, '_' shown as a space.
+ * WALLPAPER SHELF controls (v156, text / photo / button + the brain path v157; ShaderEditor SHELF_STATE.md): what the
+ * live wallpaper's source declares, one line each, in source order (max {@link #MAX}). Label = text before the colon,
+ * '_' shown as a space.
  * <pre>
  *   #define SHELF_CHOICE_&lt;id&gt; &lt;label&gt;: &lt;option&gt; | &lt;option&gt; | ...   -> uniform int   u_ctl_&lt;id&gt;  (0 = first option)
  *   #define SHELF_SLIDER_&lt;id&gt; &lt;label&gt;: &lt;min&gt; &lt;max&gt; &lt;start&gt;          -> uniform float u_ctl_&lt;id&gt;
  *   #define SHELF_TOGGLE_&lt;id&gt; &lt;label&gt;[: on]                           -> uniform int   u_ctl_&lt;id&gt;  (0 / 1; ": on" = starts on)
+ *   #define SHELF_TEXT_&lt;id&gt;   &lt;label&gt;[: &lt;hint&gt;]                       a text field (no uniform: brains read it)
+ *   #define SHELF_IMAGE_&lt;id&gt;  &lt;label&gt;                                  photo picker -> uniform int u_ctl_&lt;id&gt; (1 = a photo is set)
+ *   #define SHELF_BUTTON_&lt;id&gt; &lt;label&gt;                                  -> uniform int   u_ctl_&lt;id&gt;  (presses so far, kept)
  *   #define SHELF_STATUS &lt;file&gt;      text file shown in the shelf (bare name = ~/.shader/feeds/&lt;file&gt;)
  * </pre>
  * The shelf only changes VALUES: they are set as uniforms every frame (no recompile, no switchable code paths -- the
  * PowerVR rule). A value is kept per shader (by shader id) across restarts. Without SHELF_STATUS a FEED shader's
  * &lt;feed&gt;.status (the control notification's file, v116) is shown when it exists.
+ * <p>
+ * PROGRAM PATH (v157): a "#define FEED &lt;name&gt;" shader's current values also reach its program as the SHELF block of
+ * the EXISTING ~/.shader/feeds/&lt;name&gt;.in.bin (SimFeed, written every frame inside the same seqlock as the touches;
+ * layout in SimFeed / SHELF_STATE.md). There is no separate control file. A TEXT value = the text, an IMAGE value =
+ * the absolute path of ShaderEditor's own copy of the photo (JPEG, long side at most 1024 px, upright):
+ * ~/.shader/feeds/&lt;feed&gt;.&lt;id&gt;.jpg (shader&lt;n&gt; instead of &lt;feed&gt; without a FEED), BUTTON = presses so far.
  */
 public final class ShelfControls {
 	public static final int MAX = 16;
-	public static final int CHOICE = 0, SLIDER = 1, TOGGLE = 2;
+	public static final int CHOICE = 0, SLIDER = 1, TOGGLE = 2, TEXT = 3, IMAGE = 4, BUTTON = 5;
+	private static final String TAG = "ShelfControls";
 	private static final Pattern PATTERN = Pattern.compile(
-			"^#define[ \\t]+SHELF_(CHOICE|SLIDER|TOGGLE)_([A-Za-z_0-9]+)[ \\t]+(.+)$",
+			"^#define[ \\t]+SHELF_(CHOICE|SLIDER|TOGGLE|TEXT|IMAGE|BUTTON)_([A-Za-z_0-9]+)[ \\t]+(.+)$",
 			Pattern.MULTILINE);
 	private static final Pattern PATTERN_STATUS = Pattern.compile(
 			"^#define[ \\t]+SHELF_STATUS[ \\t]+([A-Za-z0-9_./~-]+)[ \\t]*$",
@@ -48,9 +60,10 @@ public final class ShelfControls {
 		public final String label;
 		public final String[] options;    // CHOICE
 		public final float min, max;      // SLIDER
-		final float start;
+		public final String hint;         // TEXT
+		public final float start;
 
-		Control(int kind, String id, String label, String[] options, float min, float max, float start) {
+		Control(int kind, String id, String label, String[] options, float min, float max, float start, String hint) {
 			this.kind = kind;
 			this.id = id;
 			this.uniform = "u_ctl_" + id;
@@ -59,14 +72,22 @@ public final class ShelfControls {
 			this.min = min;
 			this.max = max;
 			this.start = start;
+			this.hint = hint;
+		}
+
+		/** TEXT has no uniform (GLSL has no strings). */
+		public boolean hasUniform() {
+			return kind != TEXT;
 		}
 	}
 
 	// written on the main thread, read by the GL thread (whole arrays are swapped, never edited in place)
 	private static volatile Control[] controls = new Control[0];
 	private static volatile float[] values = new float[0];
+	private static volatile String[] texts = new String[0];   // TEXT: the text, IMAGE: the photo's path ("" = none)
 	private static volatile File status;
-	private static long shaderId;
+	private static volatile String feed;
+	private static volatile long shaderId;
 
 	private ShelfControls() {
 	}
@@ -81,43 +102,80 @@ public final class ShelfControls {
 		return i < v.length ? v[i] : 0f;
 	}
 
+	@NonNull
+	public static String text(int i) {
+		String[] t = texts;
+		return i < t.length && t[i] != null ? t[i] : "";
+	}
+
+	public static long shaderId() {
+		return shaderId;
+	}
+
+	/** Bumped on every change of the declarations or a value (SimFeed rewrites the SHELF block only then). */
+	public static int changes() {
+		return changes;
+	}
+
+	private static volatile int changes;
+
+	private static void changed() {
+		++changes;
+	}
+
 	@Nullable
 	public static File statusFile() {
 		return status;
+	}
+
+	/** Where an IMAGE control's photo copy lives (feeds/&lt;feed&gt;.&lt;id&gt;.jpg; shader&lt;n&gt; without a FEED). */
+	@NonNull
+	public static File imageFile(@NonNull Control c) {
+		String base = feed != null ? feed : "shader" + shaderId;
+		return new File(FEED_DIR, base + "." + c.id + ".jpg");
 	}
 
 	/** The live wallpaper's source (main thread). */
 	public static void update(@NonNull Context context, long id, @Nullable String src) {
 		List<Control> list = new ArrayList<>();
 		File statusFile = null;
+		String feedName = null;
 		if (src != null) {
-			Matcher m = PATTERN.matcher(src);
-			while (m.find() && list.size() < MAX) {
-				Control c = parse(m.group(1), m.group(2), m.group(3));
-				if (c != null) {
-					list.add(c);
-				}
+			java.util.Collections.addAll(list, parseAll(src));
+			Matcher f = PATTERN_FEED.matcher(src);
+			if (f.find()) {
+				feedName = f.group(1);
 			}
 			Matcher s = PATTERN_STATUS.matcher(src);
 			if (s.find()) {
 				statusFile = resolve(s.group(1));
-			} else {
-				Matcher f = PATTERN_FEED.matcher(src);
-				if (f.find()) {
-					statusFile = new File(FEED_DIR, f.group(1) + ".status");
-				}
+			} else if (feedName != null) {
+				statusFile = new File(FEED_DIR, feedName + ".status");
 			}
 		}
 		Control[] cs = list.toArray(new Control[0]);
 		float[] vs = new float[cs.length];
+		String[] ts = new String[cs.length];
 		SharedPreferences p = prefs(context);
 		for (int i = 0; i < cs.length; ++i) {
 			vs[i] = clampValue(cs[i], p.getFloat(key(id, cs[i]), cs[i].start));
+			if (cs[i].kind == TEXT || cs[i].kind == IMAGE) {
+				ts[i] = p.getString(key(id, cs[i]) + ".s", "");
+				if (cs[i].kind == IMAGE && !ts[i].isEmpty() && !new File(ts[i]).isFile()) {
+					ts[i] = "";   // the copy was deleted
+				}
+				if (cs[i].kind == IMAGE) {
+					vs[i] = ts[i].isEmpty() ? 0 : 1;
+				}
+			}
 		}
 		shaderId = id;
+		feed = feedName;
 		controls = cs;
 		values = vs;
+		texts = ts;
 		status = statusFile;
+		changed();
 	}
 
 	/** A control was changed on the shelf (main thread). */
@@ -131,10 +189,88 @@ public final class ShelfControls {
 		vs[i] = clampValue(cs[i], v);
 		values = vs;
 		prefs(context).edit().putFloat(key(shaderId, cs[i]), vs[i]).apply();
+		changed();
+	}
+
+	/** A BUTTON was pressed: its count goes up by one (main thread). */
+	public static void press(@NonNull Context context, int i) {
+		Control[] cs = controls;
+		if (i < 0 || i >= cs.length || cs[i].kind != BUTTON) {
+			return;
+		}
+		set(context, i, value(i) + 1);
+		Log.i(TAG, "button " + cs[i].id + " -> " + Math.round(value(i)));
+	}
+
+	/** TEXT: the text, IMAGE: the photo copy's path or "" (main thread). */
+	public static void setText(@NonNull Context context, int i, @NonNull String s) {
+		Control[] cs = controls;
+		String[] old = texts;
+		if (i < 0 || i >= cs.length || old.length != cs.length
+				|| (cs[i].kind != TEXT && cs[i].kind != IMAGE) || s.equals(old[i])) {
+			return;
+		}
+		String[] ts = old.clone();
+		ts[i] = s;
+		texts = ts;
+		SharedPreferences.Editor e = prefs(context).edit().putString(key(shaderId, cs[i]) + ".s", s);
+		if (cs[i].kind == IMAGE) {
+			float[] vs = values.clone();
+			vs[i] = s.isEmpty() ? 0 : 1;
+			values = vs;
+			e.putFloat(key(shaderId, cs[i]), vs[i]);
+		}
+		e.apply();
+		changed();
+	}
+
+	/**
+	 * v157 photo picked (ShelfPhotoActivity, main thread): where its copy must go, or null when the live wallpaper is no
+	 * longer the one the picker was opened for (then the photo is dropped).
+	 */
+	@Nullable
+	public static File imageTarget(long forShader, @NonNull String id) {
+		int i = indexOf(id);
+		Control[] cs = controls;
+		return forShader != shaderId || i < 0 || cs[i].kind != IMAGE ? null : imageFile(cs[i]);
+	}
+
+	/** v157: the photo copy for control id is in place (main thread). */
+	public static void imageSet(@NonNull Context context, long forShader, @NonNull String id, @NonNull File copy) {
+		int i = indexOf(id);
+		if (forShader == shaderId && i >= 0) {
+			setText(context, i, copy.getAbsolutePath());
+			changed();   // same path as before, new picture: the program must still see a change
+		}
+	}
+
+	/** Index of a control by id, -1 if the live wallpaper has none of that name. */
+	public static int indexOf(@NonNull String id) {
+		Control[] cs = controls;
+		for (int i = 0; i < cs.length; ++i) {
+			if (cs[i].id.equals(id)) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	/** All SHELF_ control declarations of a source, source order, at most MAX (pure: host unit tests). */
+	@NonNull
+	static Control[] parseAll(@NonNull String src) {
+		List<Control> list = new ArrayList<>();
+		Matcher m = PATTERN.matcher(src);
+		while (m.find() && list.size() < MAX) {
+			Control c = parseLine(m.group(1), m.group(2), m.group(3));
+			if (c != null) {
+				list.add(c);
+			}
+		}
+		return list.toArray(new Control[0]);
 	}
 
 	@Nullable
-	private static Control parse(String kind, String id, String rest) {
+	static Control parseLine(String kind, String id, String rest) {
 		int cut = rest.indexOf("//");
 		if (cut >= 0) {
 			rest = rest.substring(0, cut);
@@ -157,7 +293,7 @@ public final class ShelfControls {
 				if (opts.isEmpty()) {
 					return null;
 				}
-				return new Control(CHOICE, id, label, opts.toArray(new String[0]), 0, opts.size() - 1, 0);
+				return new Control(CHOICE, id, label, opts.toArray(new String[0]), 0, opts.size() - 1, 0, null);
 			}
 			case "SLIDER": {
 				String[] n = args.split("[ \\t]+");
@@ -168,14 +304,20 @@ public final class ShelfControls {
 					if (!(hi > lo)) {
 						return null;
 					}
-					return new Control(SLIDER, id, label, null, lo, hi, Math.max(lo, Math.min(hi, st)));
+					return new Control(SLIDER, id, label, null, lo, hi, Math.max(lo, Math.min(hi, st)), null);
 				} catch (NumberFormatException e) {
 					return null;
 				}
 			}
+			case "TEXT":
+				return new Control(TEXT, id, label, null, 0, 0, 0, args.replace('_', ' '));
+			case "IMAGE":
+				return new Control(IMAGE, id, label, null, 0, 1, 0, null);
+			case "BUTTON":
+				return new Control(BUTTON, id, label, null, 0, Integer.MAX_VALUE, 0, null);
 			default:
 				return new Control(TOGGLE, id, label, null, 0, 1,
-						args.equalsIgnoreCase("on") ? 1 : 0);
+						args.equalsIgnoreCase("on") ? 1 : 0, null);
 		}
 	}
 

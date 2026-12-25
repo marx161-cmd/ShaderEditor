@@ -179,6 +179,13 @@
 			android:name=".activity.CropImageActivity"
 			android:label="@string/crop_image"
 			android:exported="false"/>
+		<!-- v157 wallpaper shelf photo control: invisible, opens the system photo picker (SHELF_STATE.md) -->
+		<activity
+			android:name=".service.ShelfPhotoActivity"
+			android:theme="@android:style/Theme.Translucent.NoTitleBar"
+			android:excludeFromRecents="true"
+			android:taskAffinity=""
+			android:exported="false"/>
 		<activity
 			android:name=".activity.CubeMapActivity"
 			android:label="@string/add_uniform"

@@ -72,7 +72,9 @@ final class SimFeed {
 	// gyro rate every frame while the brain asks for them (feed record "u_flySensors" > 0.5) and the wallpaper is visible.
 	// v4 (v134, 2026-11-09, orrery brain): a BEAT block after the sensors -- the BeatClock + music state every frame, so a
 	// brain never needs a FEED_EXPORT readback for the beat (the PBO export every 6 frames stalled a frame = 5 Hz stutter).
-	private static final int IN_VERSION = 4;
+	// v5 (v157, wallpaper shelf -> program, SHELF_STATE.md): a SHELF block (ShelfBlock, 4624 bytes) = the LAST bytes of
+	// the file, after the blobs, so v4 readers (they walk to the blob table) are unaffected.
+	private static final int IN_VERSION = 5;
 	private static final int TOUCH_OFF = HDR;                 // v2: 24 bytes
 	private static final int TOUCH_LEN = 24;
 	private static final int GEST_OFF = HDR + TOUCH_LEN;      // v2: 44 bytes (count, moved, seq, 4 x (x, y))
@@ -131,6 +133,8 @@ final class SimFeed {
 	private int inSeq;
 	private int[] exportOffsets;
 	private int inSize;
+	private int shelfOff;
+	private int shelfWritten = Integer.MIN_VALUE;   // ShelfControls.changes() last written into the SHELF block
 	private float canvasW;
 	private float canvasH;
 	private volatile boolean visible;
@@ -461,6 +465,11 @@ final class SimFeed {
 			return;
 		}
 		lastWakeNs = nowNs;
+		if (com.termux.shadereditor.service.ProgramHost.wake()) {
+			// v157: the live wallpaper's program is ShaderEditor's own (HOST_PROGRAM): restarted here, no Cybersyn
+			Log.i(TAG, "feed " + name + " stale " + (nowNs - progressNs) / 1_000_000 + " ms -> program host");
+			return;
+		}
 		Context ctx = ShaderEditorApp.appContext;
 		if (ctx == null) {
 			return;
@@ -813,7 +822,9 @@ final class SimFeed {
 			exportTexels[i] = texels;
 			o += 4 * texels;
 		}
-		inSize = o;
+		shelfOff = o;                            // v5: the SHELF block closes the file
+		inSize = o + ShelfBlock.SIZE;
+		shelfWritten = Integer.MIN_VALUE;
 		inbox = map(new File(DIR, name + ".in.bin"), true, inSize);
 		if (inbox == null) {
 			return false;
@@ -881,8 +892,31 @@ final class SimFeed {
 				m.putInt(BEAT_OFF + i, 0);
 			}
 		}
+		writeShelf(m);
 		inSeq = (inSeq | 1) + 1;
 		m.putInt(8, inSeq);                      // even = complete
+	}
+
+	// v5: the shelf's control values, rewritten only when one changed (or the file was just opened)
+	private void writeShelf(@NonNull MappedByteBuffer m) {
+		int ch = com.termux.shadereditor.service.ShelfControls.changes();
+		if (ch == shelfWritten || shelfOff <= 0 || shelfOff + ShelfBlock.SIZE > m.capacity()) {
+			return;
+		}
+		var cs = com.termux.shadereditor.service.ShelfControls.controls();
+		int n = Math.min(cs.length, ShelfBlock.MAX);
+		int[] kinds = new int[n];
+		String[] ids = new String[n];
+		float[] values = new float[n];
+		String[] texts = new String[n];
+		for (int i = 0; i < n; ++i) {
+			kinds[i] = cs[i].kind;
+			ids[i] = cs[i].id;
+			values[i] = com.termux.shadereditor.service.ShelfControls.value(i);
+			texts[i] = com.termux.shadereditor.service.ShelfControls.text(i);
+		}
+		ShelfBlock.write(m, shelfOff, n, kinds, ids, values, texts, ch);
+		shelfWritten = ch;
 	}
 
 	private void exportImages(@NonNull ShaderRenderPipeline pipeline, @NonNull GlDevice device) {

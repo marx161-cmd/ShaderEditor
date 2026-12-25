@@ -34,6 +34,9 @@ public class ShaderWallpaperService extends WallpaperService {
 	private static ShaderWallpaperEngine engine;
 
 	private ComponentName batteryLevelComponent;
+	// v157: the live (non-preview) engine that last loaded a source; only its end stops the program (an old engine
+	// destroyed after a new one was created must not stop the new one's program)
+	private static ShaderWallpaperEngine programEngine;
 
 	public static boolean isRunning() {
 		return engine != null;
@@ -141,6 +144,10 @@ public class ShaderWallpaperService extends WallpaperService {
 			ShaderControls.hide(ShaderWallpaperService.this);   // CONTROL NOTIFICATION (v116)
 			if (!isPreview()) {
 				WallpaperShelf.wallpaperVisible(false);   // v156: the shelf closes with the wallpaper
+				if (programEngine == this) {              // v157: no live wallpaper of ours = no program
+					programEngine = null;
+					ProgramHost.want(0, null);
+				}
 			}
 			// Unregister listener to prevent memory leaks.
 			ShaderEditorApp.preferences.getSharedPreferences()
@@ -283,6 +290,8 @@ public class ShaderWallpaperService extends WallpaperService {
 					ShelfControls.update(ShaderWallpaperService.this,
 							ShaderEditorApp.preferences.getWallpaperShader(), src);   // SHELF_ lines (v156)
 					WallpaperShelf.sourceChanged();
+					programEngine = this;                      // v157 PROGRAM HOST: start / keep / stop its program
+					ProgramHost.want(ShaderEditorApp.preferences.getWallpaperShader(), src);
 				}
 			}
 		}
