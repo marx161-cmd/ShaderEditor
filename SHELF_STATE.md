@@ -397,3 +397,18 @@ Same as v157: `blazer-sysapp-update install com.termux.shadereditor /home/comrad
   sidecar program (HOST_PROGRAM), the program writes the frame file, the FRAME_FILE slot shows it.
 - Not yet reported by him: the element choice / brush / clear in the shelf, the program ending when another wallpaper
   is picked, step time and budget on the phone.
+
+## 15:27 (2026-12-25) v160 / 2.36.34: a program that ends by itself is started again (installed 15:26)
+- BUG found on the phone: the toybox program was ended from outside (SIGTERM by me, 14:55); the wrapper kept waiting
+  on its pipe, so `ProgramHost.alive()` stayed true and neither `want()` (same wallpaper picked again) nor `wake()`
+  started the program again. The owner saw stripes where the toybox readout strip should be (shader read rows the
+  old frame file did not have).
+- FIX: the wrapper now WAITS FOR THE PROGRAM; a helper subshell watches the pipe (fd 3) and ends the program group when
+  it closes. Program ends by itself -> wrapper ends at once -> ShaderEditor starts it again on the next `want()` /
+  stale `wake()`. A zombie-proof design: an earlier attempt with `kill -0` polling failed under busybox sh (the dead
+  program stayed a zombie of the wrapper).
+- Tested on comrade (bash + busybox sh): pipe closed, SIGTERM to the wrapper, SIGKILL of the pipe holder
+  (`program_host_wrapper_test.py`: 6 of 6 OK) and the program ending by itself (wrapper gone in under 0.01 s, pid file
+  removed, nothing left over). NOT yet seen on the phone: the automatic restart there (Android's sh is mksh).
+- Also since v159: the toybox frame file has 64 extra rows for the readout strip (see powder-spike/STATE.md);
+  FrameFile needed no change.

@@ -61,15 +61,20 @@ public final class ProgramHost {
 	 * $0 = MARKER, $1 = pid file, $2 = setsid, $3 = shell, $4 = command line. Ends the program's group when stdin ends.
 	 */
 	@VisibleForTesting
+	// v160: the wrapper WAITS FOR THE PROGRAM (before: it waited on the pipe, so a program that ended by itself left the
+	// wrapper running, ShaderEditor took it for alive and never started it again: toybox, 2026-12-25). The pipe is
+	// watched by a helper subshell: pipe closed (ShaderEditor stopped the program, or died) = end the program group.
 	static final String WRAPPER =
-			"pidf=$1; \"$2\" \"$3\" -c \"$4\" </dev/null & c=$!; "
+			"pidf=$1; exec 3<&0; \"$2\" \"$3\" -c \"$4\" </dev/null 3<&- & c=$!; "
 					+ "echo \"$$ $c\" > \"$pidf\"; "
-					+ "trap 'kill -s TERM -- -$c 2>/dev/null; kill -s TERM $c 2>/dev/null; rm -f \"$pidf\"; exit 0' TERM HUP INT; "
-					+ "while read -r _; do :; done; "
+					+ "( while read -r _; do :; done; "
 					+ "kill -s TERM -- -$c 2>/dev/null; kill -s TERM $c 2>/dev/null; "
-					+ "i=0; while kill -0 $c 2>/dev/null && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done; "
-					+ "kill -s KILL -- -$c 2>/dev/null; kill -s KILL $c 2>/dev/null; "
-					+ "rm -f \"$pidf\"";
+					+ "i=0; while kill -0 -- -$c 2>/dev/null && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done; "
+					+ "kill -s KILL -- -$c 2>/dev/null; kill -s KILL $c 2>/dev/null ) <&3 >/dev/null 2>&1 & r=$!; "
+					+ "exec 3<&-; "
+					+ "trap 'kill -s TERM -- -$c 2>/dev/null; kill -s TERM $c 2>/dev/null' TERM HUP INT; "
+					+ "wait $c; wait $c 2>/dev/null; "
+					+ "kill $r 2>/dev/null; rm -f \"$pidf\"";
 
 	@Nullable
 	private static Handler main;   // made on first use (host unit tests never touch the Android looper)
